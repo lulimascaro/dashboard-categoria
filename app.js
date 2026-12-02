@@ -5772,6 +5772,38 @@ function prepararLmapa() {
     M.selecao = null;
     calcularLmapa();
   }, rotuloDimLanc);
+  // filtros Categoria 01–05 só desta página (em cascata: cada nível mostra o que existe nos de cima)
+  M.cats = {};
+  for (const k of NIVEIS_TAX) {
+    const caixa = document.querySelector(`.lmapa-cat[data-k="${k}"]`);
+    caixa.hidden = !tem(k);
+    if (!tem(k)) continue;
+    M.cats[k] = criarSeletorPreco('dd-lmapa-' + k, {
+      unico: false, vazio: 'Todas',
+      aoMudar: () => { M.selecao = null; atualizarOpcoesCatLmapa(); calcularLmapa(); },
+    });
+  }
+}
+
+// lançamentos que passam pelos filtros de categoria desta página (até o nível `ate`, sem incluí-lo)
+function itensCatLmapa(ate = NIVEIS_TAX.length) {
+  const M = estado.lmapa;
+  if (!M.dados) return [];
+  const ativos = NIVEIS_TAX.slice(0, ate).filter((k) => M.cats && M.cats[k] && M.cats[k].valores.size);
+  if (!ativos.length) return M.dados.itens;
+  return M.dados.itens.filter((it) => ativos.every((k) => M.cats[k].valores.has(it.d[k])));
+}
+function atualizarOpcoesCatLmapa() {
+  const M = estado.lmapa;
+  NIVEIS_TAX.forEach((k, i) => {
+    const sel = M.cats && M.cats[k];
+    if (!sel) return;
+    const valores = [...new Set(itensCatLmapa(i).map((it) => it.d[k]))]
+      .sort((a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true }));
+    sel.opcoes = valores;
+    for (const v of [...sel.valores]) if (!valores.includes(v)) sel.valores.delete(v); // some se o nível de cima mudou
+    sel.desenhar();
+  });
 }
 
 async function atualizarLmapa() {
@@ -5788,6 +5820,7 @@ async function atualizarLmapa() {
     ini: Number($('lmapa-ini').value) || 0, fim: Number($('lmapa-fim').value),
     aoCorrigirFim: (f) => { $('lmapa-fim').value = String(f); },
   });
+  atualizarOpcoesCatLmapa();
   calcularLmapa();
 }
 
@@ -5795,16 +5828,17 @@ async function atualizarLmapa() {
 function calcularLmapa() {
   const M = estado.lmapa;
   if (!M.dados) return;
-  const { itens, N, NT } = M.dados;
+  const { N, NT } = M.dados;
   const medida = $('lmapa-valores').value;
   const H = Number(medida) || 0;
-  for (const it of itens) {
+  for (const it of M.dados.itens) {
     if (!H) { it.mR = it.mat0; it.mU = it.umat0; continue; }
     const fim = Math.min(it.L + H, it.el ? NT : N); // SKUs reais param no último mês da base
     let r = 0, u = 0;
     for (let t = it.L; t < fim; t++) { r += it.r[t]; u += it.u[t]; }
     it.mR = r; it.mU = u;
   }
+  const itens = itensCatLmapa(); // filtros Categoria 01–05 da página
   // um grupo por combinação das dimensões escolhidas em "Bolhas por"
   const porGrupo = new Map();
   for (const it of itens) {
@@ -5836,7 +5870,7 @@ function calcularLmapa() {
 function itensSelecionadosLmapa() {
   const M = estado.lmapa;
   if (!M.dados) return [];
-  if (!M.selecao) return M.dados.itens;
+  if (!M.selecao) return itensCatLmapa();
   const g = M.grupos.find((x) => x.g === M.selecao);
   return g ? g.itens : M.dados.itens;
 }
@@ -5943,6 +5977,8 @@ function desenharGraficoLmapa() {
   if (!M.dados || !M.dados.itens.length) notas.push('Nenhum lançamento no período escolhido (confira "Lançados desde" e os filtros).');
   if (M.escondidos) notas.push(`${inteiro(M.escondidos)} bolhas fora do Top N não aparecem.`);
   if (log && grupos.length < M.grupos.length) notas.push(`${inteiro(M.grupos.length - grupos.length)} bolhas com valor zero não aparecem na escala logarítmica.`);
+  const cats = NIVEIS_TAX.filter((k) => M.cats && M.cats[k] && M.cats[k].valores.size);
+  if (cats.length) notas.push(`Filtrado por ${cats.map((k) => `${rotuloDim(k)}: ${[...M.cats[k].valores].join(', ')}`).join('; ')}.`);
   notas.push('Tamanho da bolha = nº de SKUs lançados. Bolhas com borda tracejada têm ELs.');
   $('nota-lmapa').textContent = notas.join(' ');
 }

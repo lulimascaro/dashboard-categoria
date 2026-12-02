@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard de Mercado Farmacêutico</title>
   <!-- Ao publicar uma nova versão, atualize o número "?v=" nas duas linhas abaixo -->
-  <link rel="stylesheet" href="style.css?v=20261202-1">
+  <link rel="stylesheet" href="style.css?v=20261202-2">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
-  <script type="module" src="app.js?v=20261202-1"></script>
-  <script type="module" src="el.js?v=20261202-1"></script>
-  <script type="module" src="compilado.js?v=20261202-1"></script>
+  <script type="module" src="app.js?v=20261202-2"></script>
+  <script type="module" src="el.js?v=20261202-2"></script>
+  <script type="module" src="compilado.js?v=20261202-2"></script>
 </head>
 <body>
 
@@ -520,6 +520,11 @@
         </label>
         <label class="caixa-clara"><input type="checkbox" id="lmapa-log"> Escala logarítmica</label>
         <label class="caixa-clara"><input type="checkbox" id="lmapa-ref" checked> Linha de RCD/UND médio</label>
+        <div class="seletor lmapa-cat" data-k="cat1"><span>Categoria 01</span><div class="dropdown" id="dd-lmapa-cat1"></div></div>
+        <div class="seletor lmapa-cat" data-k="cat2"><span>Categoria 02</span><div class="dropdown" id="dd-lmapa-cat2"></div></div>
+        <div class="seletor lmapa-cat" data-k="cat3"><span>Categoria 03</span><div class="dropdown" id="dd-lmapa-cat3"></div></div>
+        <div class="seletor lmapa-cat" data-k="cat4"><span>Categoria 04</span><div class="dropdown" id="dd-lmapa-cat4"></div></div>
+        <div class="seletor lmapa-cat" data-k="cat5"><span>Categoria 05</span><div class="dropdown" id="dd-lmapa-cat5"></div></div>
       </div>
 
       <div class="layout-analise">
