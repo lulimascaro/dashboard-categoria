@@ -23,6 +23,13 @@ O único arquivo de dados aqui é `exemplo.csv`, com 200 linhas **fictícias**
    laboratório); o dashboard não junta mais o Produto com a Sigla Laboratorio.
 4. Na aba **Gráfico e Tabela**, escolha a dimensão do gráfico, da tabela e o período (MAT ou YTD).
 
+## Lançamentos Mapa
+
+A página **Lançamentos Mapa** usa os mesmos critérios de lançamento da "Lançamentos Mercado" e mostra um
+gráfico de bolhas: cada bolha é um grupo escolhido em "Bolhas por" (Corporação, Produto, Categoria…), com
+o **RCD** no eixo Y, as **unidades** no eixo X e o **tamanho = nº de SKUs lançados**. Os valores podem ser
+os 12, 24 ou 36 primeiros meses desde o lançamento ou o MAT atual.
+
 ## Pareto
 
 A página **Pareto** ordena os itens (dimensão escolhida em "Gráfico") do maior para o menor pela

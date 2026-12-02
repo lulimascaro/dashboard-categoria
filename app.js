@@ -440,6 +440,7 @@ function prepararInterface() {
   estado.ordem = { col: 'r0', desc: true };
   renderizarSeletores();
   prepararLanc();
+  prepararLmapa();
   prepararPareto();
   prepararPortfolio();
   prepararPreco();
@@ -585,6 +586,8 @@ async function atualizarTudo() {
   estado.portPendente = true;
   if (estado.pagina === 'port') await atualizarPortfolio();
   if (estado.pagina === 'lanc') await atualizarLanc();
+  estado.lmapaPendente = true;
+  if (estado.pagina === 'lmapa') await atualizarLmapa();
   if (estado.pagina === 'preco') await atualizarPreco();
   estado.preco2Pendente = true;
   if (estado.pagina === 'preco2') await atualizarPreco2();
@@ -770,6 +773,7 @@ async function trocarPagina(pagina) {
   if (pagina === 'cat') desenharCategorizacao();
   $('pagina-analise').hidden = pagina !== 'analise';
   $('pagina-lanc').hidden = pagina !== 'lanc';
+  $('pagina-lmapa').hidden = pagina !== 'lmapa';
   $('pagina-pareto').hidden = pagina !== 'pareto';
   $('pagina-port').hidden = pagina !== 'port';
   $('pagina-preco').hidden = pagina !== 'preco';
@@ -786,6 +790,10 @@ async function trocarPagina(pagina) {
   if (pagina === 'pareto') {
     if (estado.paretoPendente) atualizarPareto();
     else desenharGraficoPareto();
+  }
+  if (pagina === 'lmapa') {
+    if (estado.lmapaPendente) atualizarLmapa();
+    else desenharLmapa();
   }
   if (pagina === 'lanc') {
     if (estado.lancPendente) atualizarLanc();
@@ -2882,7 +2890,7 @@ async function aplicarInfoprice() {
     }
   }
   // todas as páginas recalculam com o RC novo
-  estado.analisePendente = estado.portPendente = estado.paretoPendente = estado.lancPendente = estado.precoPendente = estado.preco2Pendente = estado.preco3Pendente = true;
+  estado.analisePendente = estado.portPendente = estado.paretoPendente = estado.lancPendente = estado.lmapaPendente = estado.precoPendente = estado.preco2Pendente = estado.preco3Pendente = true;
   desenharResumoIP();
 }
 
@@ -3136,7 +3144,7 @@ async function calcularSugestaoProj() {
 async function aposMudancaEL(reconstruir) {
   if (!estado.conn) return;
   if (reconstruir) await reconstruirEL();
-  estado.analisePendente = estado.portPendente = estado.paretoPendente = estado.lancPendente = estado.precoPendente = estado.preco2Pendente = estado.preco3Pendente = true;
+  estado.analisePendente = estado.portPendente = estado.paretoPendente = estado.lancPendente = estado.lmapaPendente = estado.precoPendente = estado.preco2Pendente = estado.preco3Pendente = true;
   await atualizarTudo();
 }
 
@@ -4196,31 +4204,22 @@ function renderizarSeletoresLanc() {
   }, rotuloDimLanc);
 }
 
-// Busca na base os SKUs lançados no período (com os valores de todos os meses)
-async function atualizarLanc() {
-  estado.lancPendente = false;
-  const L = estado.lanc;
-  L.selecao.clear();
+// Busca na base os SKUs lançados no período (com os valores de todos os meses).
+// Usada pelas páginas Lançamentos Mercado e Lançamentos Mapa.
+async function buscarLancamentos({ venda, marca, ini, fim, aoCorrigirFim }) {
   const N = estado.meses.length;
-  if (!N) {
-    L.dados = null;
-    $('nota-tabela-lanc').textContent = 'A base não tem colunas mensais: não dá para identificar lançamentos.';
-    return;
-  }
   const NT = N + (elLigado() ? 12 : 0); // com as ELs ligadas, a linha do tempo inclui os 12 meses do MAT+1
   const idx0 = estado.mesesObj[0].indice;
   const janela = indicesJanela('MAT', 0);
   const mesEL = janela.length ? janela[0] : Math.max(0, N - 12);
-  let ini = Number($('lanc-ini').value) || 0;
-  let fim = Number($('lanc-fim').value);
   if (!Number.isFinite(fim)) fim = N - 1;
-  if (ini > fim) { fim = ini; $('lanc-fim').value = String(fim); }
+  if (ini > fim) { fim = ini; if (aoCorrigirFim) aoCorrigirFim(fim); }
   // mês de lançamento de cada SKU: cadastro ou primeiro mês com unidades > 0
   // (vendendo já no 1º mês da base = lançado antes da base: −1, fica fora do período)
-  const lancSku = $('lanc-data').value === 'venda'
+  const lancSku = venda
     ? `COALESCE(${estado.meses.map((_, i) => `CASE WHEN und_m${i} > 0 THEN ${i || -1} END`).join(', ')})`
     : `lanc_cad - ${idx0}`;
-  const unidade = $('lanc-nivel').value === 'marca' ? 'd_produto' : 'd_apres';
+  const unidade = marca ? 'd_produto' : 'd_apres';
   const dims = estado.dims.map((d) => `d_${d.key} AS "k_${d.key}"`);
   const valores = [];
   const mercado = [];
@@ -4234,13 +4233,14 @@ async function atualizarLanc() {
     consultar(`WITH b AS (
         SELECT *, CASE WHEN is_el THEN ${mesEL} ELSE ${lancSku} END AS l_sku, ${unidade} AS unidade FROM fato ${where}
       ), u AS (SELECT *, min(l_sku) OVER (PARTITION BY unidade) AS l_lanc FROM b)
-      SELECT unidade, l_lanc, is_el, COALESCE(rcd_MAT0, 0) AS mat0, ${dims.join(', ')}, ${valores.join(', ')}
+      SELECT unidade, l_lanc, is_el, sku, COALESCE(rcd_MAT0, 0) AS mat0, COALESCE(und_MAT0, 0) AS umat0,
+        ${dims.join(', ')}, ${valores.join(', ')}
       FROM u WHERE l_lanc BETWEEN ${ini} AND ${fim}`),
     consultar(`SELECT SUM(rcd_MAT0) AS rmat, ${mercado.join(', ')} FROM fato ${where}`),
   ]);
   const chaves = estado.dims.map((d) => d.key);
   const itens = linhas.map((l) => {
-    const it = { unidade: l.unidade, L: l.l_lanc, el: !!l.is_el, mat0: l.mat0, d: {}, r: [], u: [], p: [], c: [] };
+    const it = { unidade: l.unidade, L: l.l_lanc, el: !!l.is_el, sku: l.sku, mat0: l.mat0, umat0: l.umat0, d: {}, r: [], u: [], p: [], c: [] };
     for (const k of chaves) it.d[k] = l['k_' + k];
     for (let t = 0; t < NT; t++) {
       it.r.push(l['rcd_' + t] || 0); it.u.push(l['und_' + t] || 0);
@@ -4248,11 +4248,27 @@ async function atualizarLanc() {
     }
     return it;
   });
-  L.dados = {
+  return {
     itens, N, NT, rmat: merc.rmat,
     mercadoU: Array.from({ length: NT }, (_, t) => merc['u_' + t] || 0),
     mercadoR: Array.from({ length: NT }, (_, t) => merc['r_' + t] || 0),
   };
+}
+
+async function atualizarLanc() {
+  estado.lancPendente = false;
+  const L = estado.lanc;
+  L.selecao.clear();
+  if (!estado.meses.length) {
+    L.dados = null;
+    $('nota-tabela-lanc').textContent = 'A base não tem colunas mensais: não dá para identificar lançamentos.';
+    return;
+  }
+  L.dados = await buscarLancamentos({
+    venda: $('lanc-data').value === 'venda', marca: $('lanc-nivel').value === 'marca',
+    ini: Number($('lanc-ini').value) || 0, fim: Number($('lanc-fim').value),
+    aoCorrigirFim: (f) => { $('lanc-fim').value = String(f); },
+  });
   calcularLanc();
   desenharLancTudo();
 }
@@ -5730,6 +5746,312 @@ document.addEventListener('mousedown', (e) => { if (!e.target.closest('#cat-opco
 estado.promessaTax = carregarFonteTaxonomia();
 
 // =====================================================================
+// Lançamentos Mapa: cada bolha é um grupo de lançamentos (Corporação,
+// Produto, Categoria…); eixo Y = RCD, eixo X = unidades, tamanho = nº de
+// SKUs lançados. Mesmos critérios de lançamento da "Lançamentos Mercado".
+// =====================================================================
+estado.lmapa = {
+  dims: [], selecao: null, ocultas: new Set(), dados: null, grupos: [], linhas: [],
+  exib: { topN: null, outros: false, auto80: false }, ordem: { col: 'r', desc: true },
+};
+estado.lmapaPendente = true;
+
+function prepararLmapa() {
+  const M = estado.lmapa;
+  const tem = (k) => estado.dims.some((d) => d.key === k);
+  M.dims = tem('corp') ? ['corp'] : [LANC];
+  M.selecao = null;
+  M.ordem = { col: 'r', desc: true };
+  const opcoes = estado.meses.map((m, i) => `<option value="${i}">${m}</option>`).join('');
+  $('lmapa-ini').innerHTML = opcoes;
+  $('lmapa-fim').innerHTML = opcoes;
+  const N = estado.meses.length;
+  $('lmapa-ini').value = String(Math.max(0, N - 36)); // padrão: últimos 36 meses da base
+  $('lmapa-fim').value = String(Math.max(0, N - 1));
+  montarSuspenso('dd-bolhas-lmapa', M.dims, [LANC, ...estado.dims.map((d) => d.key)], () => {
+    M.selecao = null;
+    calcularLmapa();
+  }, rotuloDimLanc);
+}
+
+async function atualizarLmapa() {
+  estado.lmapaPendente = false;
+  const M = estado.lmapa;
+  M.selecao = null;
+  if (!estado.meses.length) {
+    M.dados = null;
+    $('nota-lmapa').textContent = 'A base não tem colunas mensais: não dá para identificar lançamentos.';
+    return;
+  }
+  M.dados = await buscarLancamentos({
+    venda: $('lmapa-data').value === 'venda', marca: $('lmapa-nivel').value === 'marca',
+    ini: Number($('lmapa-ini').value) || 0, fim: Number($('lmapa-fim').value),
+    aoCorrigirFim: (f) => { $('lmapa-fim').value = String(f); },
+  });
+  calcularLmapa();
+}
+
+// valores de cada SKU lançado: acumulado nos N primeiros meses desde o lançamento, ou MAT atual
+function calcularLmapa() {
+  const M = estado.lmapa;
+  if (!M.dados) return;
+  const { itens, N, NT } = M.dados;
+  const medida = $('lmapa-valores').value;
+  const H = Number(medida) || 0;
+  for (const it of itens) {
+    if (!H) { it.mR = it.mat0; it.mU = it.umat0; continue; }
+    const fim = Math.min(it.L + H, it.el ? NT : N); // SKUs reais param no último mês da base
+    let r = 0, u = 0;
+    for (let t = it.L; t < fim; t++) { r += it.r[t]; u += it.u[t]; }
+    it.mR = r; it.mU = u;
+  }
+  // um grupo por combinação das dimensões escolhidas em "Bolhas por"
+  const porGrupo = new Map();
+  for (const it of itens) {
+    const g = M.dims.length ? M.dims.map((k) => valorLanc(it, k)).join(' | ') : 'Total';
+    if (!porGrupo.has(g)) porGrupo.set(g, { g, itens: [] });
+    porGrupo.get(g).itens.push(it);
+  }
+  const resumir = (g, lista) => {
+    const skus = new Set(lista.map((it) => it.sku));
+    const lancs = new Set(lista.map((it) => it.unidade));
+    const r = lista.reduce((s, it) => s + it.mR, 0);
+    const u = lista.reduce((s, it) => s + it.mU, 0);
+    return {
+      g, itens: lista, skus: skus.size, lancs: lancs.size, r, u, preco: u > 0 ? r / u : null, r0: r,
+      L: Math.min(...lista.map((it) => it.L)), el: lista.some((it) => it.el),
+    };
+  };
+  const todos = [...porGrupo.values()].map((x) => resumir(x.g, x.itens));
+  const regra = aplicarExibicao(todos, M.exib, 'r');
+  M.grupos = regra.manter.map((x, i) => ({ ...x, cor: CORES[i % CORES.length] }));
+  if (regra.outros.length) {
+    M.grupos.push({ ...resumir('Outros', regra.outros.flatMap((x) => x.itens)), cor: COR_OUTROS, outros: true, membros: regra.outros.map((x) => x.g) });
+  }
+  M.escondidos = regra.escondidos;
+  M.total = resumir('Total', itens);
+  desenharLmapa();
+}
+
+function itensSelecionadosLmapa() {
+  const M = estado.lmapa;
+  if (!M.dados) return [];
+  if (!M.selecao) return M.dados.itens;
+  const g = M.grupos.find((x) => x.g === M.selecao);
+  return g ? g.itens : M.dados.itens;
+}
+
+function desenharLmapa() {
+  atualizarKpisLmapa();
+  desenharGraficoLmapa();
+  desenharTabelaLmapa();
+}
+
+function atualizarKpisLmapa() {
+  const M = estado.lmapa;
+  const itens = itensSelecionadosLmapa();
+  const r = itens.reduce((s, it) => s + it.mR, 0);
+  const u = itens.reduce((s, it) => s + it.mU, 0);
+  const rotulo = textoValoresLmapa();
+  const cards = [
+    ['kpi-cont', 'Nº de lançamentos', inteiro(new Set(itens.map((it) => it.unidade)).size)],
+    ['kpi-cont', 'Nº de SKUs lançados', inteiro(new Set(itens.map((it) => it.sku)).size)],
+    ['kpi-rcd', `RCD (${rotulo})`, abreviar(r)],
+    ['kpi-und', `UND (${rotulo})`, abreviar(u)],
+    ['kpi-rcd', 'RCD/UND médio', reais(u > 0 ? r / u : null)],
+    ['kpi-cont', 'Bolhas no mapa', inteiro(M.grupos.length)],
+  ];
+  $('kpis-lmapa').innerHTML = htmlCards(cards);
+}
+function textoValoresLmapa() {
+  const v = $('lmapa-valores').value;
+  return v === 'mat' ? 'MAT atual' : `${v} meses desde o lançamento`;
+}
+
+function desenharGraficoLmapa() {
+  const M = estado.lmapa;
+  const el = $('grafico-lmapa');
+  if (!estado.graficos['grafico-lmapa']) {
+    estado.graficos['grafico-lmapa'] = echarts.init(el);
+    estado.graficos['grafico-lmapa'].on('click', (p) => {
+      if (p.seriesType === 'scatter' && p.data && p.data.grupo) selecionarLmapa(p.data.grupo);
+    });
+  }
+  const grafico = estado.graficos['grafico-lmapa'];
+  const log = $('lmapa-log').checked;
+  // no modo logarítmico, bolhas com zero não têm onde ficar
+  const grupos = M.grupos.filter((g) => !log || (g.r > 0 && g.u > 0));
+  const maxSkus = Math.max(1, ...grupos.map((g) => g.skus));
+  const tamanho = (n) => 14 + 56 * Math.sqrt(n / maxSkus); // área proporcional ao nº de SKUs
+  const comRotulo = grupos.length <= 25;
+  const sel = M.selecao;
+  const series = grupos.map((g) => ({
+    name: g.g, type: 'scatter', z: 3,
+    itemStyle: {
+      color: g.cor, opacity: sel && sel !== g.g ? 0.25 : 0.78,
+      borderColor: sel === g.g ? '#2B2B2B' : g.el ? '#045b7b' : '#FFFFFF', borderWidth: sel === g.g ? 2.5 : g.el ? 2 : 1,
+      borderType: g.el && sel !== g.g ? 'dashed' : 'solid',
+    },
+    emphasis: { focus: 'self', itemStyle: { opacity: 1 } },
+    data: [{ value: [g.u, g.r], symbolSize: tamanho(g.skus), grupo: g.g }],
+    label: {
+      show: comRotulo || g.skus >= maxSkus * 0.3, position: 'right', fontSize: 10, color: '#2B2B2B',
+      formatter: () => (g.g.length > 22 ? g.g.slice(0, 21) + '…' : g.g),
+    },
+  }));
+  // linha de referência: RCD/UND médio de todos os lançamentos (preço constante)
+  const preco = M.total.u > 0 ? M.total.r / M.total.u : null;
+  if ($('lmapa-ref').checked && preco && grupos.length) {
+    const xs = grupos.map((g) => g.u).filter((x) => x > 0);
+    const x0 = log ? Math.min(...xs) / 2 : 0;
+    const x1 = Math.max(...xs) * 1.1;
+    series.push({
+      name: '__preco', type: 'line', silent: true, symbol: 'none', z: 1, tooltip: { show: false },
+      lineStyle: { color: '#999', type: 'dashed', width: 1.5 },
+      data: [[x0, x0 * preco], [x1, x1 * preco]],
+      endLabel: { show: true, formatter: `RCD/UND médio ${reais(preco)}`, color: '#777', fontSize: 10 },
+    });
+  }
+  const eixo = (nome, gap) => ({
+    type: log ? 'log' : 'value', name: nome, nameLocation: 'middle', nameGap: gap, nameTextStyle: { color: '#555', fontWeight: 'bold' },
+    axisLabel: { formatter: (v) => abreviar(v) }, splitLine: { lineStyle: { color: '#EEE' } }, scale: !log,
+    ...(log ? {} : { min: 0 }),
+  });
+  grafico.setOption({
+    animation: false,
+    legend: { show: false, data: grupos.map((g) => g.g), selected: Object.fromEntries(grupos.map((g) => [g.g, !M.ocultas.has(g.g)])) },
+    tooltip: {
+      trigger: 'item',
+      formatter: (p) => {
+        const g = grupos.find((x) => x.g === p.seriesName);
+        if (!g) return '';
+        return `<b>${escaparHtml(g.g)}</b>${g.el ? ' <span class="tag-el">EL</span>' : ''}<br>
+          Nº de SKUs: <b>${inteiro(g.skus)}</b> · lançamentos: ${inteiro(g.lancs)}<br>
+          RCD: <b>${inteiro(g.r)}</b> (${percentual(divisao(g.r, M.total.r))})<br>
+          UND: <b>${inteiro(g.u)}</b> (${percentual(divisao(g.u, M.total.u))})<br>
+          RCD/UND: <b>${reais(g.preco)}</b>${g.outros ? `<br>Outros: ${inteiro(g.membros.length)} itens` : ''}`;
+      },
+    },
+    grid: { left: 84, right: 130, top: 24, bottom: 48 },
+    xAxis: eixo(`UND (${textoValoresLmapa()})`, 30),
+    yAxis: eixo(`RCD (${textoValoresLmapa()})`, 62),
+    series,
+  }, true);
+  grafico.resize();
+  desenharLegendaLmapa(grupos);
+  const notas = [];
+  if (!M.dados || !M.dados.itens.length) notas.push('Nenhum lançamento no período escolhido (confira "Lançados desde" e os filtros).');
+  if (M.escondidos) notas.push(`${inteiro(M.escondidos)} bolhas fora do Top N não aparecem.`);
+  if (log && grupos.length < M.grupos.length) notas.push(`${inteiro(M.grupos.length - grupos.length)} bolhas com valor zero não aparecem na escala logarítmica.`);
+  notas.push('Tamanho da bolha = nº de SKUs lançados. Bolhas com borda tracejada têm ELs.');
+  $('nota-lmapa').textContent = notas.join(' ');
+}
+
+function desenharLegendaLmapa(grupos) {
+  const M = estado.lmapa;
+  $('legenda-lmapa').innerHTML = grupos.map((g, i) => `
+    <div class="leg-item${M.ocultas.has(g.g) ? ' oculta' : ''}" data-i="${i}" title="${escaparHtml(g.g)}">
+      <span class="leg-cor" style="background:${g.cor};border-radius:50%"></span><span class="leg-nome">${escaparHtml(g.g)}</span>${g.el ? '<span class="tag-el">EL</span>' : ''}
+    </div>`).join('');
+  $('legenda-lmapa')._grupos = grupos;
+}
+$('legenda-lmapa').addEventListener('click', (e) => {
+  const item = e.target.closest('.leg-item');
+  if (!item) return;
+  const nome = $('legenda-lmapa')._grupos[Number(item.dataset.i)].g;
+  const M = estado.lmapa;
+  if (M.ocultas.has(nome)) M.ocultas.delete(nome); else M.ocultas.add(nome);
+  item.classList.toggle('oculta', M.ocultas.has(nome));
+  if (estado.graficos['grafico-lmapa']) estado.graficos['grafico-lmapa'].dispatchAction({ type: 'legendToggleSelect', name: nome });
+});
+
+const COLUNAS_LMAPA = [
+  { id: 'skus', titulo: 'Nº de SKUs', tipo: 'int' },
+  { id: 'lancs', titulo: 'Nº de lançamentos', tipo: 'int' },
+  { id: 'L', titulo: 'Primeiro lançamento', tipo: 'data' },
+  { id: 'r', titulo: 'RCD', tipo: 'num', cor: '#6B76A6' },
+  { id: 'msR', titulo: 'Part. RCD', tipo: 'pct', cor: '#F2C94C' },
+  { id: 'u', titulo: 'UND', tipo: 'num', cor: '#A58BDB' },
+  { id: 'msU', titulo: 'Part. UND', tipo: 'pct', cor: '#F2C94C' },
+  { id: 'preco', titulo: 'RCD/UND', tipo: 'rs' },
+];
+function desenharTabelaLmapa() {
+  const M = estado.lmapa;
+  const linhas = M.grupos.map((g) => ({ ...g, msR: divisao(g.r, M.total.r), msU: divisao(g.u, M.total.u) }));
+  const { col, desc } = M.ordem;
+  linhas.sort((a, b) => {
+    if (a.outros !== b.outros) return a.outros ? 1 : -1; // "Outros" sempre por último
+    if (col === 'nome') return (desc ? -1 : 1) * String(a.g).localeCompare(String(b.g), 'pt-BR');
+    const va = valido(a[col]) ? a[col] : -Infinity, vb = valido(b[col]) ? b[col] : -Infinity;
+    return desc ? vb - va : va - vb;
+  });
+  M.linhas = linhas;
+  const maximos = {};
+  for (const c of COLUNAS_LMAPA) if (c.cor) maximos[c.id] = Math.max(0, ...linhas.filter((l) => !l.outros).map((l) => l[c.id] || 0));
+  const texto = (l, c) => {
+    const v = l[c.id];
+    if (c.tipo === 'data') return valido(v) ? rotuloTempo(v) : '-';
+    if (c.tipo === 'int') return inteiro(v);
+    if (c.tipo === 'rs') return reais(v);
+    if (c.tipo === 'pct') return percentual(v);
+    return inteiro(v);
+  };
+  const celula = (l, c, barra) => {
+    const v = l[c.id];
+    if (barra && c.cor && maximos[c.id] > 0 && valido(v) && v > 0 && !l.outros) {
+      return `<td class="cel-barra"><div class="barra" style="width:${Math.min(100, (v / maximos[c.id]) * 100)}%;background:${c.cor}"></div><span>${texto(l, c)}</span></td>`;
+    }
+    return `<td>${texto(l, c)}</td>`;
+  };
+  const seta = (id) => (col === id ? (desc ? ' ▼' : ' ▲') : '');
+  const titulo = M.dims.length ? M.dims.map(rotuloDimLanc).join(' › ') : '(sem dimensão)';
+  const total = { ...M.total, msR: 1, msU: 1 };
+  $('tabela-lmapa').innerHTML = `<thead><tr><th data-col="nome">${escaparHtml(titulo)}${seta('nome')}</th>
+      ${COLUNAS_LMAPA.map((c) => `<th data-col="${c.id}" class="${col === c.id ? 'ordenada' : ''}">${c.titulo}${seta(c.id)}</th>`).join('')}</tr></thead>
+    <tbody>${linhas.map((l, i) => `<tr class="${l.outros ? 'linha-outros' : ''}${M.selecao ? (M.selecao === l.g ? ' selecionada' : ' apagada') : ''}" data-i="${i}">
+      <td><span class="leg-cor" style="background:${l.cor};border-radius:50%;display:inline-block;width:10px;height:10px;margin-right:6px"></span>${escaparHtml(l.g)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
+      ${COLUNAS_LMAPA.map((c) => celula(l, c, true)).join('')}</tr>`).join('')}</tbody>
+    <tfoot><tr><td>Total</td>${COLUNAS_LMAPA.map((c) => celula(total, c, false)).join('')}</tr></tfoot>`;
+  $('btn-limpar-selecao-lmapa').hidden = !M.selecao;
+  $('dica-selecao-lmapa').textContent = M.selecao
+    ? `Cards filtrados por: ${M.selecao}.`
+    : 'Clique numa bolha ou numa linha para destacar e filtrar os cards.';
+}
+
+function selecionarLmapa(grupo) {
+  const M = estado.lmapa;
+  M.selecao = M.selecao === grupo ? null : grupo;
+  desenharLmapa();
+}
+$('tabela-lmapa').addEventListener('click', (e) => {
+  const M = estado.lmapa;
+  const th = e.target.closest('th');
+  if (th) {
+    const col = th.dataset.col;
+    M.ordem = M.ordem.col === col ? { col, desc: !M.ordem.desc } : { col, desc: col !== 'nome' };
+    desenharTabelaLmapa();
+    return;
+  }
+  const tr = e.target.closest('tbody tr');
+  if (tr) selecionarLmapa(M.linhas[Number(tr.dataset.i)].g);
+});
+$('btn-limpar-selecao-lmapa').addEventListener('click', () => { estado.lmapa.selecao = null; desenharLmapa(); });
+function lerExibicaoLmapa() {
+  const n = parseInt($('lmapa-topn').value, 10);
+  const auto80 = $('lmapa-80').checked;
+  estado.lmapa.exib = { topN: Number.isFinite(n) && n > 0 ? n : null, outros: $('lmapa-outros').checked, auto80 };
+  $('lmapa-topn').disabled = auto80;
+  $('lmapa-outros').disabled = auto80;
+  estado.lmapa.selecao = null;
+  calcularLmapa();
+}
+['lmapa-data', 'lmapa-nivel', 'lmapa-ini', 'lmapa-fim'].forEach((id) => $(id).addEventListener('change', atualizarLmapa));
+$('lmapa-valores').addEventListener('change', calcularLmapa);
+['lmapa-log', 'lmapa-ref'].forEach((id) => $(id).addEventListener('change', desenharGraficoLmapa));
+$('lmapa-topn').addEventListener('input', lerExibicaoLmapa);
+['lmapa-outros', 'lmapa-80'].forEach((id) => $(id).addEventListener('change', lerExibicaoLmapa));
+
+// =====================================================================
 // Menu de páginas (caixa suspensa "Página: …")
 // Filtros sempre em primeiro; páginas novas entram na lista abaixo.
 // =====================================================================
@@ -5741,6 +6063,7 @@ const PAGINAS = [
   ['pareto', 'Pareto'],
   ['port', 'Portfólio'],
   ['lanc', 'Lançamentos Mercado'],
+  ['lmapa', 'Lançamentos Mapa'],
   ['preco', 'Preço'],
   ['preco2', 'Preço 2'],
   ['preco3', 'Preço 3'],
