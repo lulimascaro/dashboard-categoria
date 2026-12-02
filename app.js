@@ -14,6 +14,8 @@ const DIMENSOES = [
   { key: 'ct3', rotulo: 'Classe Terapêutica 03', coluna: 'Classe Terapeutica Nível 3 Concatenada', secao: 'MERCADO' },
   { key: 'ct4', rotulo: 'Classe Terapêutica 04', coluna: 'Classe Terapeutica Nível 4 Concatenada', secao: 'MERCADO' },
   { key: 'mercado', rotulo: 'Tipo de Mercado', coluna: 'Mercado', secao: 'MERCADO' },
+  { key: 'tipomerc', rotulo: 'Ético / Popular / Não Med. (Tipo_mercado)', coluna: 'Tipo_mercado', secao: 'MERCADO',
+    nomes: { E: 'E — Ético (Tarjado)', P: 'P — Popular (MIP)', NMED: 'NMED — Não medicamento' } },
   { key: 'molecula', rotulo: 'Molécula', coluna: 'Molecula', secao: 'PRODUTO' },
   { key: 'mol1', rotulo: 'Classif. Mol. 1', coluna: 'Classif. Mol. 1', secao: 'PRODUTO' },
   { key: 'mol2', rotulo: 'Classif. Mol. 2', coluna: 'Classif. Mol. 2', secao: 'PRODUTO' },
@@ -265,8 +267,12 @@ async function carregarArquivo(arquivo) {
     for (const d of DIMENSOES) {
       const col = achar(d.coluna);
       if (col || dimDaTaxonomia(d.key)) estado.dims.push(d);
-      selects.push(col ? `COALESCE(NULLIF(TRIM(${sqlColuna(col)}), ''), '(vazio)') AS d_${d.key}`
-        : `'(não informado)' AS d_${d.key}`);
+      let expr = col ? `COALESCE(NULLIF(TRIM(${sqlColuna(col)}), ''), '(vazio)')` : `'(não informado)'`;
+      // códigos com nome por extenso (ex.: Tipo_mercado E/P/NMED)
+      if (col && d.nomes) {
+        expr = `CASE upper(TRIM(${sqlColuna(col)})) ${Object.entries(d.nomes).map(([k, v]) => `WHEN ${sqlTexto(k)} THEN ${sqlTexto(v)}`).join(' ')} ELSE ${expr} END`;
+      }
+      selects.push(`${expr} AS d_${d.key}`);
     }
     const colSigla = achar(COL_SIGLA);
     const colSku = achar(COL_SKU);
@@ -621,8 +627,9 @@ function renderizarSeletores() {
   montarSuspenso('dd-grafico', estado.dimsGrafico, base, atualizarGraficos);
   montarSuspenso('dd-tabela', estado.dimsTabela, base, () => {
     estado.expandidos = new Set();
-    const tinhaSelecao = estado.selecao.size > 0;
+    const tinhaSelecao = estado.selecao.size > 0 || estado.drillCaminho.length > 0;
     estado.selecao.clear();
+    estado.drillCaminho = [];
     atualizarTabela();
     if (tinhaSelecao) { atualizarKpis(tempoTabela(), whereAnalise()); atualizarGraficos(); }
   });
@@ -753,10 +760,12 @@ const tempoTabela = () => ($('sel-tempo').value === 'YTD' ? 'YTD' : 'MAT');
 
 // Filtros da página Filtros + linhas clicadas na tabela (só nesta página)
 function whereAnalise() {
+  const partes = [];
   const base = clausulaWhere(null);
-  if (!estado.selecao.size) return base;
-  const sel = '(' + [...estado.selecao.values()].join(' OR ') + ')';
-  return base ? `${base} AND ${sel}` : `WHERE ${sel}`;
+  if (estado.drillCaminho.length) partes.push(estado.drillCaminho[estado.drillCaminho.length - 1].cond);
+  if (estado.selecao.size) partes.push('(' + [...estado.selecao.values()].join(' OR ') + ')');
+  if (!partes.length) return base;
+  return base ? `${base} AND ${partes.join(' AND ')}` : `WHERE ${partes.join(' AND ')}`;
 }
 
 async function trocarPagina(pagina) {
@@ -1391,7 +1400,9 @@ function desenharTabela() {
       if (!f.ehOutros && f.nivel < ultimoNivel && !soSemDetalhamento(f) && estado.expandidos.has(f.caminho)) percorrer(f);
     }
   };
-  if (dims.length) percorrer(raiz);
+  // com drill, a tabela mostra só o que está dentro da linha em que se entrou
+  const nivelBase = dims.length ? linhasDoDrill(raiz, estado.drillCaminho, ultimoNivel, percorrer, visiveis) : 0;
+  const baseDrill = noDoDrill(raiz, estado.drillCaminho) || raiz;
 
   // barras de dados proporcionais ao maior valor de cada nível
   const maximos = {};
@@ -1436,10 +1447,13 @@ function desenharTabela() {
     if (l.ehOutros) classes.push('linha-outros');
     if (haSelecao) classes.push(estado.selecao.has(l.caminho) ? 'selecionada' : linhaSelecionada(l.caminho) ? '' : 'apagada');
     return `<tr class="${classes.join(' ')}" data-i="${i}">
-      <td style="padding-left:${8 + l.nivel * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
+      <td style="padding-left:${8 + (l.nivel - nivelBase) * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
       ${colunas.map((c) => celula(l, c, true)).join('')}</tr>`;
   }).join('') + '</tbody>';
-  const rodape = `<tfoot><tr><td>Total</td>${colunas.map((c) => celula(raiz, c, false)).join('')}</tr></tfoot>`;
+  const nomeTotal = estado.drillCaminho.length ? `Total — ${escaparHtml(estado.drillCaminho.map((e) => e.nome).join(' › '))}` : 'Total';
+  const rodape = `<tfoot><tr><td>${nomeTotal}</td>${colunas.map((c) => celula(baseDrill, c, false)).join('')}</tr></tfoot>`;
+  $('btn-subir').hidden = !estado.drillCaminho.length;
+  $('drill-caminho').textContent = textoDrill(estado.drillCaminho);
 
   $('tabela').innerHTML = cabecalho + corpo + rodape;
   $('btn-expandir').hidden = $('btn-recolher').hidden = dims.length < 2;
@@ -1493,11 +1507,39 @@ function aplicarSelecao() {
 // ----- Drill-down (a "setinha"): ligado, clicar na linha desce um nível e filtra -----
 const CHAVE_DRILL = 'dashboard-farma:drill';
 try { estado.drill = localStorage.getItem(CHAVE_DRILL) === '1'; } catch { estado.drill = false; }
-function drillLinha(linha, nDims, expandidos, selecao) {
-  if (linha.ehOutros || linha.nivel >= nDims - 1 || soSemDetalhamento(linha)) return;
-  // clicar de novo na mesma linha (já selecionada sozinha) sobe de volta
-  if (selecao.has(linha.caminho) && selecao.size === 1) expandidos.delete(linha.caminho);
-  else expandidos.add(linha.caminho);
+estado.drillCaminho = []; // Gráfico e Tabela: linhas em que se entrou (a última é a atual)
+// entrada da pilha de drill: valores do caminho + condição SQL (filtra gráficos e cards)
+function entradaDrill(no, dims) {
+  return { valores: [...no.valores], ehOutros: !!no.ehOutros, no, nome: no.nome, nivel: no.nivel, cond: condicaoLinha(no, dims) };
+}
+// nó da árvore em que a tabela está (a partir da raiz, seguindo os valores)
+function noDoDrill(raiz, pilha) {
+  if (!pilha.length) return raiz;
+  const e = pilha[pilha.length - 1];
+  if (e.ehOutros) return e.no;
+  let no = raiz;
+  for (const v of e.valores) { no = no.filhos.get(v); if (!no) return null; }
+  return no;
+}
+// o que a tabela mostra no drill: os filhos do nó atual ou, no último nível, só ele
+function linhasDoDrill(raiz, pilha, ultimoNivel, percorrer, visiveis) {
+  const base = noDoDrill(raiz, pilha);
+  if (!base) return 0;
+  if (base === raiz) { percorrer(raiz); return 0; }
+  if (!base.ehOutros && base.nivel < ultimoNivel && !soSemDetalhamento(base)) { percorrer(base); return base.nivel + 1; }
+  visiveis.push(base);
+  return base.nivel;
+}
+function textoDrill(pilha) {
+  return pilha.length ? 'Em: ' + pilha.map((e) => e.nome).join(' › ') : '';
+}
+function limparDrills() {
+  const havia = estado.drillCaminho.length || estado.par.drillCaminho.length;
+  estado.drillCaminho = [];
+  estado.par.drillCaminho = [];
+  if (!havia) return;
+  if (ultimaTabela) aplicarSelecao();
+  if (estado.par.tabela) aplicarSelecaoPareto();
 }
 function marcarDrill() {
   document.querySelectorAll('.btn-drill').forEach((b) => {
@@ -1509,6 +1551,7 @@ document.querySelectorAll('.btn-drill').forEach((b) => b.addEventListener('click
   estado.drill = !estado.drill;
   try { localStorage.setItem(CHAVE_DRILL, estado.drill ? '1' : '0'); } catch { /* sem armazenamento */ }
   marcarDrill();
+  if (!estado.drill) limparDrills(); // desligado: volta para a tabela inteira
 }));
 marcarDrill();
 
@@ -1549,6 +1592,7 @@ $('exib-80').addEventListener('change', lerExibicao);
 $('btn-expandir').addEventListener('click', expandirTudo);
 $('btn-recolher').addEventListener('click', () => { estado.expandidos = new Set(); desenharTabela(); });
 $('btn-limpar-selecao').addEventListener('click', limparSelecao);
+$('btn-subir').addEventListener('click', () => { estado.drillCaminho.pop(); estado.selecao.clear(); aplicarSelecao(); });
 $('tabela').addEventListener('click', (e) => {
   const botao = e.target.closest('.btn-exp');
   if (botao) {
@@ -1568,7 +1612,14 @@ $('tabela').addEventListener('click', (e) => {
   const tr = e.target.closest('tbody tr');
   if (tr) {
     const linha = estado.linhasTabela[Number(tr.dataset.i)];
-    if (estado.drill) drillLinha(linha, ultimaTabela.dims.length, estado.expandidos, estado.selecao);
+    if (estado.drill) {
+      // entra na linha: a tabela, os gráficos e os cards passam a mostrar só ela (⬆ volta)
+      if (noDoDrill(ultimaTabela.raiz, estado.drillCaminho) === linha) return; // já está nela
+      estado.drillCaminho.push(entradaDrill(linha, ultimaTabela.dims));
+      estado.selecao.clear();
+      aplicarSelecao();
+      return;
+    }
     clicarLinha(linha, e.ctrlKey || e.metaKey);
   }
 });
@@ -3224,7 +3275,7 @@ const LARGURA_BARRA_PARETO = 42; // px por barra; acima da largura do card, rola
 estado.par = {
   dimsGrafico: [], dimsTabela: [], expandidos: new Set(), selecao: new Map(),
   ordem: { col: 'r0', desc: true }, exib: { topN: null, outros: false, auto80: false },
-  grafico: null, tabela: null, linhas: [],
+  grafico: null, tabela: null, linhas: [], drillCaminho: [],
 };
 estado.paretoPendente = true;
 
@@ -3243,8 +3294,11 @@ function prepararPareto() {
   montarSuspenso('dd-grafico-par', P.dimsGrafico, base, () => { limparSelecaoPareto(false); atualizarGraficoPareto(); });
   montarSuspenso('dd-tabela-par', P.dimsTabela, base, () => {
     P.expandidos = new Set();
+    const tinhaDrill = P.drillCaminho.length > 0;
+    P.drillCaminho = [];
     limparSelecaoPareto(false);
     atualizarTabelaPareto();
+    if (tinhaDrill) { atualizarKpisPareto(); atualizarGraficoPareto(); }
   });
   P.ordem = { col: colunaMedidaPareto(), desc: true };
 }
@@ -3264,10 +3318,18 @@ const somaPeriodo = (med, c) => (c ? `SUM(${colExpr(med, c)})` : 'NULL');
 
 // Filtros + linhas/barras clicadas (só nesta página)
 function whereParetoSel() {
-  const base = clausulaWhere(null);
+  const base = whereParetoDrill();
   if (!estado.par.selecao.size) return base;
   const sel = '(' + [...estado.par.selecao.values()].join(' OR ') + ')';
   return base ? `${base} AND ${sel}` : `WHERE ${sel}`;
+}
+// filtros + linha em que se entrou no drill (vale para o gráfico também)
+function whereParetoDrill() {
+  const base = clausulaWhere(null);
+  const pilha = estado.par.drillCaminho || [];
+  if (!pilha.length) return base;
+  const cond = pilha[pilha.length - 1].cond;
+  return base ? `${base} AND ${cond}` : `WHERE ${cond}`;
 }
 
 async function atualizarPareto() {
@@ -3345,7 +3407,7 @@ async function atualizarGraficoPareto() {
   const sel = P.selecao.size ? `bool_or(${[...P.selecao.values()].join(' OR ')})` : 'TRUE';
   const linhas = await consultar(`SELECT ${colunas.length ? colunas.join(', ') + ',' : ''}
       ${somaPeriodo(med, per.atual)} AS v, ${sel} AS sel, bool_or(is_el) AS el
-    FROM fato ${clausulaWhere(null)} ${colunas.length ? 'GROUP BY ALL' : ''}`);
+    FROM fato ${whereParetoDrill()} ${colunas.length ? 'GROUP BY ALL' : ''}`);
   P.grafico = linhas.map((l) => {
     const valores = dims.map((_, i) => l['g' + i]);
     return { valores, g: dims.length ? valores.join(' | ') : 'Total', v: l.v || 0, sel: l.sel, el: l.el };
@@ -3574,7 +3636,8 @@ function desenharTabelaPareto() {
       if (!f.ehOutros && f.nivel < ultimoNivel && !soSemDetalhamento(f) && P.expandidos.has(f.caminho)) percorrer(f);
     }
   };
-  if (dims.length) percorrer(raiz);
+  const nivelBase = dims.length ? linhasDoDrill(raiz, P.drillCaminho, ultimoNivel, percorrer, visiveis) : 0;
+  const baseDrill = noDoDrill(raiz, P.drillCaminho) || raiz;
 
   const maximos = {};
   for (const l of visiveis) {
@@ -3621,10 +3684,13 @@ function desenharTabelaPareto() {
     if (l.ehOutros) classes.push('linha-outros');
     if (haSelecao) classes.push(P.selecao.has(l.caminho) ? 'selecionada' : selecionada(l.caminho) ? '' : 'apagada');
     return `<tr class="${classes.join(' ')}" data-i="${i}">
-      <td style="padding-left:${8 + l.nivel * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
+      <td style="padding-left:${8 + (l.nivel - nivelBase) * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
       ${colunas.map((c) => celula(l, c, true)).join('')}</tr>`;
   }).join('') + '</tbody>';
-  const rodape = `<tfoot><tr><td>Total</td>${colunas.map((c) => (c.tipo === 'classe' ? '<td></td>' : celula(raiz, c, false))).join('')}</tr></tfoot>`;
+  const nomeTotal = P.drillCaminho.length ? `Total — ${escaparHtml(P.drillCaminho.map((e) => e.nome).join(' › '))}` : 'Total';
+  const rodape = `<tfoot><tr><td>${nomeTotal}</td>${colunas.map((c) => (c.tipo === 'classe' ? '<td></td>' : celula(baseDrill, c, false))).join('')}</tr></tfoot>`;
+  $('btn-subir-par').hidden = !P.drillCaminho.length;
+  $('drill-caminho-par').textContent = textoDrill(P.drillCaminho);
 
   $('tabela-par').innerHTML = cabecalho + corpo + rodape;
   $('btn-expandir-par').hidden = $('btn-recolher-par').hidden = dims.length < 2;
@@ -3693,6 +3759,7 @@ $('btn-expandir-par').addEventListener('click', () => {
 });
 $('btn-recolher-par').addEventListener('click', () => { estado.par.expandidos = new Set(); desenharTabelaPareto(); });
 $('btn-limpar-selecao-par').addEventListener('click', () => limparSelecaoPareto());
+$('btn-subir-par').addEventListener('click', () => { estado.par.drillCaminho.pop(); estado.par.selecao.clear(); aplicarSelecaoPareto(); });
 $('tabela-par').addEventListener('click', (e) => {
   const P = estado.par;
   const botao = e.target.closest('.btn-exp');
@@ -3712,7 +3779,13 @@ $('tabela-par').addEventListener('click', (e) => {
   const tr = e.target.closest('tbody tr');
   if (tr) {
     const linha = P.linhas[Number(tr.dataset.i)];
-    if (estado.drill) drillLinha(linha, P.tabela.dims.length, P.expandidos, P.selecao);
+    if (estado.drill) {
+      if (noDoDrill(P.tabela.raiz, P.drillCaminho) === linha) return;
+      P.drillCaminho.push(entradaDrill(linha, P.tabela.dims));
+      P.selecao.clear();
+      aplicarSelecaoPareto();
+      return;
+    }
     alternarSelecaoPareto(linha.caminho, condicaoLinha(linha, P.tabela.dims), e.ctrlKey || e.metaKey);
   }
 });

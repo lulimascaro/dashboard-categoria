@@ -824,3 +824,6 @@ body.com-el .chave-el { background: var(--amarelo); color: #333; }
 #nota-lmapa:empty { display: none; }
 @media (max-width: 980px) { .graficos-lmapa { grid-template-columns: 1fr; } }
 .lmapa-cat[hidden] { display: none; }
+.btn-subir { background: var(--amarelo); border-color: #c9a227; color: #3a2e00; }
+.drill-caminho { font-size: 12px; font-weight: 700; color: var(--cinza-escuro); align-self: center; }
+.drill-caminho:empty { display: none; }
