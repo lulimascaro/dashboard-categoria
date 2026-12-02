@@ -1460,7 +1460,8 @@ function desenharTabela() {
   $('btn-limpar-selecao').hidden = !haSelecao;
   $('dica-selecao').textContent = haSelecao
     ? `${estado.selecao.size} ${estado.selecao.size > 1 ? 'linhas selecionadas filtram' : 'linha selecionada filtra'} os gráficos e os cards.`
-    : 'Clique em uma linha para filtrar os gráficos (Ctrl+clique para várias).';
+    : estado.drill ? 'Drill-down ligado: clique numa linha para entrar nela; ⬆ Voltar sobe um nível.'
+      : 'Clique em uma linha para filtrar os gráficos (Ctrl+clique para várias).';
   const notas = [];
   if (cortou) notas.push(`Mostrando as primeiras ${inteiro(MAX_LINHAS_TABELA)} linhas.`);
   if (escondidos) notas.push(`${inteiro(escondidos)} linhas fora do Top N não aparecem.`);
@@ -1552,6 +1553,8 @@ document.querySelectorAll('.btn-drill').forEach((b) => b.addEventListener('click
   try { localStorage.setItem(CHAVE_DRILL, estado.drill ? '1' : '0'); } catch { /* sem armazenamento */ }
   marcarDrill();
   if (!estado.drill) limparDrills(); // desligado: volta para a tabela inteira
+  if (ultimaTabela) desenharTabela();
+  if (estado.par.tabela) desenharTabelaPareto();
 }));
 marcarDrill();
 
@@ -3697,7 +3700,8 @@ function desenharTabelaPareto() {
   $('btn-limpar-selecao-par').hidden = !haSelecao;
   $('dica-selecao-par').textContent = haSelecao
     ? `${P.selecao.size} ${P.selecao.size > 1 ? 'itens selecionados filtram' : 'item selecionado filtra'} os cards e ficam em destaque no gráfico.`
-    : 'Clique em uma linha ou barra para destacar no gráfico e filtrar os cards (Ctrl+clique para várias).';
+    : estado.drill ? 'Drill-down ligado: clique numa linha para entrar nela; ⬆ Voltar sobe um nível.'
+      : 'Clique em uma linha ou barra para destacar no gráfico e filtrar os cards (Ctrl+clique para várias).';
   const notas = [];
   if (cortou) notas.push(`Mostrando as primeiras ${inteiro(MAX_LINHAS_TABELA)} linhas.`);
   if (escondidos) notas.push(`${inteiro(escondidos)} linhas fora do Top N não aparecem.`);
