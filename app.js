@@ -272,6 +272,15 @@ async function carregarArquivo(arquivo) {
       if (col && d.nomes) {
         expr = `CASE upper(TRIM(${sqlColuna(col)})) ${Object.entries(d.nomes).map(([k, v]) => `WHEN ${sqlTexto(k)} THEN ${sqlTexto(v)}`).join(' ')} ELSE ${expr} END`;
       }
+      // Produto no formato "Marca (SGL)": junta a Sigla Laboratorio (se o Produto ainda não termina com ela)
+      const colSiglaP = achar(COL_SIGLA);
+      if (col && d.key === 'produto' && colSiglaP) {
+        const p = `TRIM(${sqlColuna(col)})`;
+        const sg = `TRIM(${sqlColuna(colSiglaP)})`;
+        expr = `CASE WHEN COALESCE(${p}, '') = '' THEN '(vazio)'
+          WHEN COALESCE(${sg}, '') IN ('', '-') OR ends_with(upper(${p}), '(' || upper(${sg}) || ')') THEN ${p}
+          ELSE ${p} || ' (' || ${sg} || ')' END`;
+      }
       selects.push(`${expr} AS d_${d.key}`);
     }
     const colSigla = achar(COL_SIGLA);
@@ -3146,6 +3155,13 @@ function apresentacaoEL(el) {
   return `${(c.produto || el.info.produto || 'EL').trim()} ${(el.info.padraoSku || '').trim()} (EL)`.replace(/\s+/g, ' ');
 }
 
+// EL: mesmo formato "Marca (SGL)" do Produto da base (sem repetir a sigla)
+function produtoComSigla(produto, sigla) {
+  const sg = String(sigla || '').trim();
+  if (!sg || sg === '-' || produto === '(vazio)' || produto.toUpperCase().endsWith(`(${sg.toUpperCase()})`)) return produto;
+  return `${produto} (${sg})`;
+}
+
 async function reconstruirEL() {
   if (!estado.conn) return;
   await estado.conn.query('DELETE FROM fato WHERE is_el');
@@ -3164,7 +3180,8 @@ async function reconstruirEL() {
   medCols.push('dos_MAT0', 'dos_YTD0', 'dos_MATP');
   const linhas = lista.map((el, n) => {
     const c = el.classif || {};
-    const dims = DIMENSOES.map((d) => sqlTexto(d.key === 'apres' ? apresentacaoEL(el) : vazioSe(c[d.key])));
+    const dims = DIMENSOES.map((d) => sqlTexto(d.key === 'apres' ? apresentacaoEL(el)
+      : d.key === 'produto' ? produtoComSigla(vazioSe(c.produto || el.info.produto), c.sigla) : vazioSe(c[d.key])));
     const qtdnum = valido(c.qtdnum) ? c.qtdnum : null;
     const valores = [];
     const tot = {};
@@ -3223,7 +3240,8 @@ window.painelEL = {
     if (!estado.conn || !produto) return null;
     const cols = DIMENSOES.map((d) => `mode(d_${d.key}) AS ${d.key}`).join(', ');
     const [l] = await consultar(`SELECT count(*) AS n, ${cols}, mode(sigla) AS sigla FROM fato
-      WHERE NOT is_el AND lower(d_produto) = lower(${sqlTexto(produto)})`);
+      WHERE NOT is_el AND (lower(d_produto) = lower(${sqlTexto(produto)})
+        OR lower(regexp_replace(d_produto, '\\s*\\([^()]*\\)$', '')) = lower(${sqlTexto(produto)}))`);
     return l && l.n ? l : null;
   },
   sugestao: () => estado.sugestaoProj,
