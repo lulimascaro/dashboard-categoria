@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard de Mercado Farmacêutico</title>
   <!-- Ao publicar uma nova versão, atualize o número "?v=" nas duas linhas abaixo -->
-  <link rel="stylesheet" href="style.css?v=20261202-4">
+  <link rel="stylesheet" href="style.css?v=20261203-1">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
-  <script type="module" src="app.js?v=20261202-4"></script>
-  <script type="module" src="el.js?v=20261202-4"></script>
-  <script type="module" src="compilado.js?v=20261202-4"></script>
+  <script type="module" src="app.js?v=20261203-1"></script>
+  <script type="module" src="el.js?v=20261203-1"></script>
+  <script type="module" src="compilado.js?v=20261203-1"></script>
 </head>
 <body>
 
@@ -499,6 +499,7 @@
     <main id="pagina-lmapa" class="pagina" hidden>
       <div class="barra-seletores barra-lanc">
         <div class="seletor"><span>Bolhas por</span><div class="dropdown" id="dd-bolhas-lmapa"></div></div>
+        <div class="seletor"><span>Tabela</span><div class="dropdown" id="dd-tabela-lmapa"></div></div>
         <label>Considerar data de
           <select id="lmapa-data">
             <option value="cad">Cadastro (Lancamento Apresentacao)</option>
@@ -524,11 +525,7 @@
         </label>
         <label class="caixa-clara"><input type="checkbox" id="lmapa-log"> Escala logarítmica</label>
         <label class="caixa-clara"><input type="checkbox" id="lmapa-ref" checked> Linha de RCD/UND médio</label>
-        <div class="seletor lmapa-cat" data-k="cat1"><span>Categoria 01</span><div class="dropdown" id="dd-lmapa-cat1"></div></div>
-        <div class="seletor lmapa-cat" data-k="cat2"><span>Categoria 02</span><div class="dropdown" id="dd-lmapa-cat2"></div></div>
-        <div class="seletor lmapa-cat" data-k="cat3"><span>Categoria 03</span><div class="dropdown" id="dd-lmapa-cat3"></div></div>
-        <div class="seletor lmapa-cat" data-k="cat4"><span>Categoria 04</span><div class="dropdown" id="dd-lmapa-cat4"></div></div>
-        <div class="seletor lmapa-cat" data-k="cat5"><span>Categoria 05</span><div class="dropdown" id="dd-lmapa-cat5"></div></div>
+        <button type="button" class="botao-pequeno" id="btn-zoom-lmapa" hidden title="Volta os eixos para a faixa inteira">↺ Limpar zoom dos eixos</button>
       </div>
 
       <div class="layout-analise">
@@ -555,12 +552,18 @@
           <div id="nota-lmapa"></div>
           <div class="card-tabela">
             <div class="barra-tabela">
+              <button class="botao-pequeno btn-drill" id="btn-drill-lmapa" title="Ligado: clicar numa linha entra nela (as outras somem) e filtra o gráfico e os cards; ⬆ volta um nível">↘ Drill-down</button>
+              <button class="botao-pequeno btn-subir" id="btn-subir-lmapa" hidden title="Voltar um nível">⬆ Voltar</button>
+              <span class="drill-caminho" id="drill-caminho-lmapa"></span>
+              <button class="botao-pequeno" id="btn-expandir-lmapa">+ Expandir tudo</button>
+              <button class="botao-pequeno" id="btn-recolher-lmapa">− Recolher tudo</button>
               <button class="botao-pequeno botao-limpar" id="btn-limpar-selecao-lmapa" hidden>✕ Limpar seleção</button>
               <span id="dica-selecao-lmapa"></span>
             </div>
             <div class="tabela-rolagem">
               <table id="tabela-lmapa"></table>
             </div>
+            <div id="nota-tabela-lmapa" class="cat-nota"></div>
           </div>
         </div>
       </div>

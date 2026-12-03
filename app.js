@@ -1535,9 +1535,10 @@ function textoDrill(pilha) {
   return pilha.length ? 'Em: ' + pilha.map((e) => e.nome).join(' › ') : '';
 }
 function limparDrills() {
-  const havia = estado.drillCaminho.length || estado.par.drillCaminho.length;
+  const havia = estado.drillCaminho.length || estado.par.drillCaminho.length || estado.lmapa.drillCaminho.length;
   estado.drillCaminho = [];
   estado.par.drillCaminho = [];
+  if (estado.lmapa.drillCaminho.length) { estado.lmapa.drillCaminho = []; if (estado.lmapa.tabela) aplicarSelecaoLmapa(); }
   if (!havia) return;
   if (ultimaTabela) aplicarSelecao();
   if (estado.par.tabela) aplicarSelecaoPareto();
@@ -1555,6 +1556,7 @@ document.querySelectorAll('.btn-drill').forEach((b) => b.addEventListener('click
   if (!estado.drill) limparDrills(); // desligado: volta para a tabela inteira
   if (ultimaTabela) desenharTabela();
   if (estado.par.tabela) desenharTabelaPareto();
+  if (estado.lmapa.tabela) desenharTabelaLmapa();
 }));
 marcarDrill();
 
@@ -5826,9 +5828,13 @@ estado.promessaTax = carregarFonteTaxonomia();
 // Lançamentos Mapa: cada bolha é um grupo de lançamentos (Corporação,
 // Produto, Categoria…); eixo Y = RCD, eixo X = unidades, tamanho = nº de
 // SKUs lançados. Mesmos critérios de lançamento da "Lançamentos Mercado".
+// Os slicers dos eixos escolhem as bolhas que valem para o resto da página
+// (cards e tabela); a tabela funciona como nas outras páginas (níveis, +/−,
+// seleção e drill-down), e filtra o gráfico e os cards.
 // =====================================================================
 estado.lmapa = {
-  dims: [], selecao: null, ocultas: new Set(), dados: null, grupos: [], linhas: [],
+  dims: [], dimsTabela: [], selecao: new Map(), drillCaminho: [], expandidos: new Set(), ocultas: new Set(),
+  dados: null, grupos: [], linhas: [], faixa: null, zoom: null,
   exib: { topN: null, outros: false, auto80: false }, ordem: { col: 'r', desc: true },
 };
 estado.lmapaPendente = true;
@@ -5837,7 +5843,11 @@ function prepararLmapa() {
   const M = estado.lmapa;
   const tem = (k) => estado.dims.some((d) => d.key === k);
   M.dims = tem('corp') ? ['corp'] : [LANC];
-  M.selecao = null;
+  M.dimsTabela = tem('corp') ? ['corp', LANC] : [LANC];
+  M.selecao = new Map();
+  M.drillCaminho = [];
+  M.expandidos = new Set();
+  M.zoom = null;
   M.ordem = { col: 'r', desc: true };
   const opcoes = estado.meses.map((m, i) => `<option value="${i}">${m}</option>`).join('');
   $('lmapa-ini').innerHTML = opcoes;
@@ -5845,48 +5855,20 @@ function prepararLmapa() {
   const N = estado.meses.length;
   $('lmapa-ini').value = String(Math.max(0, N - 36)); // padrão: últimos 36 meses da base
   $('lmapa-fim').value = String(Math.max(0, N - 1));
-  montarSuspenso('dd-bolhas-lmapa', M.dims, [LANC, ...estado.dims.map((d) => d.key)], () => {
-    M.selecao = null;
-    calcularLmapa();
-  }, rotuloDimLanc);
-  // filtros Categoria 01–05 só desta página (em cascata: cada nível mostra o que existe nos de cima)
-  M.cats = {};
-  for (const k of NIVEIS_TAX) {
-    const caixa = document.querySelector(`.lmapa-cat[data-k="${k}"]`);
-    caixa.hidden = !tem(k);
-    if (!tem(k)) continue;
-    M.cats[k] = criarSeletorPreco('dd-lmapa-' + k, {
-      unico: false, vazio: 'Todas',
-      aoMudar: () => { M.selecao = null; atualizarOpcoesCatLmapa(); calcularLmapa(); },
-    });
-  }
+  const base = [LANC, ...estado.dims.map((d) => d.key)];
+  montarSuspenso('dd-bolhas-lmapa', M.dims, base, () => { M.zoom = null; limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
+  montarSuspenso('dd-tabela-lmapa', M.dimsTabela, base, () => { M.expandidos = new Set(); limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
 }
-
-// lançamentos que passam pelos filtros de categoria desta página (até o nível `ate`, sem incluí-lo)
-function itensCatLmapa(ate = NIVEIS_TAX.length) {
-  const M = estado.lmapa;
-  if (!M.dados) return [];
-  const ativos = NIVEIS_TAX.slice(0, ate).filter((k) => M.cats && M.cats[k] && M.cats[k].valores.size);
-  if (!ativos.length) return M.dados.itens;
-  return M.dados.itens.filter((it) => ativos.every((k) => M.cats[k].valores.has(it.d[k])));
-}
-function atualizarOpcoesCatLmapa() {
-  const M = estado.lmapa;
-  NIVEIS_TAX.forEach((k, i) => {
-    const sel = M.cats && M.cats[k];
-    if (!sel) return;
-    const valores = [...new Set(itensCatLmapa(i).map((it) => it.d[k]))]
-      .sort((a, b) => String(a).localeCompare(String(b), 'pt-BR', { numeric: true }));
-    sel.opcoes = valores;
-    for (const v of [...sel.valores]) if (!valores.includes(v)) sel.valores.delete(v); // some se o nível de cima mudou
-    sel.desenhar();
-  });
+function limparFiltrosTabelaLmapa() {
+  estado.lmapa.selecao = new Map();
+  estado.lmapa.drillCaminho = [];
 }
 
 async function atualizarLmapa() {
   estado.lmapaPendente = false;
   const M = estado.lmapa;
-  M.selecao = null;
+  limparFiltrosTabelaLmapa();
+  M.zoom = null;
   if (!estado.meses.length) {
     M.dados = null;
     $('nota-lmapa').textContent = 'A base não tem colunas mensais: não dá para identificar lançamentos.';
@@ -5897,7 +5879,6 @@ async function atualizarLmapa() {
     ini: Number($('lmapa-ini').value) || 0, fim: Number($('lmapa-fim').value),
     aoCorrigirFim: (f) => { $('lmapa-fim').value = String(f); },
   });
-  atualizarOpcoesCatLmapa();
   calcularLmapa();
 }
 
@@ -5905,52 +5886,72 @@ async function atualizarLmapa() {
 function calcularLmapa() {
   const M = estado.lmapa;
   if (!M.dados) return;
-  const { N, NT } = M.dados;
-  const medida = $('lmapa-valores').value;
-  const H = Number(medida) || 0;
-  for (const it of M.dados.itens) {
+  const { itens, N, NT } = M.dados;
+  const H = Number($('lmapa-valores').value) || 0;
+  for (const it of itens) {
     if (!H) { it.mR = it.mat0; it.mU = it.umat0; continue; }
     const fim = Math.min(it.L + H, it.el ? NT : N); // SKUs reais param no último mês da base
     let r = 0, u = 0;
     for (let t = it.L; t < fim; t++) { r += it.r[t]; u += it.u[t]; }
     it.mR = r; it.mU = u;
   }
-  const itens = itensCatLmapa(); // filtros Categoria 01–05 da página
-  // um grupo por combinação das dimensões escolhidas em "Bolhas por"
+  // um grupo (bolha) por combinação das dimensões escolhidas em "Bolhas por"
   const porGrupo = new Map();
   for (const it of itens) {
     const g = M.dims.length ? M.dims.map((k) => valorLanc(it, k)).join(' | ') : 'Total';
-    if (!porGrupo.has(g)) porGrupo.set(g, { g, itens: [] });
-    porGrupo.get(g).itens.push(it);
+    it.bolha = g;
+    if (!porGrupo.has(g)) porGrupo.set(g, []);
+    porGrupo.get(g).push(it);
   }
-  const resumir = (g, lista) => {
-    const skus = new Set(lista.map((it) => it.sku));
-    const lancs = new Set(lista.map((it) => it.unidade));
-    const r = lista.reduce((s, it) => s + it.mR, 0);
-    const u = lista.reduce((s, it) => s + it.mU, 0);
-    return {
-      g, itens: lista, skus: skus.size, lancs: lancs.size, r, u, preco: u > 0 ? r / u : null, r0: r,
-      L: Math.min(...lista.map((it) => it.L)), el: lista.some((it) => it.el),
-    };
-  };
-  const todos = [...porGrupo.values()].map((x) => resumir(x.g, x.itens));
+  const todos = [...porGrupo].map(([g, lista]) => resumirLmapa(g, lista));
   const regra = aplicarExibicao(todos, M.exib, 'r');
   M.grupos = regra.manter.map((x, i) => ({ ...x, cor: CORES[i % CORES.length] }));
   if (regra.outros.length) {
-    M.grupos.push({ ...resumir('Outros', regra.outros.flatMap((x) => x.itens)), cor: COR_OUTROS, outros: true, membros: regra.outros.map((x) => x.g) });
+    const lista = regra.outros.flatMap((x) => x.itens);
+    lista.forEach((it) => { it.bolha = 'Outros'; });
+    M.grupos.push({ ...resumirLmapa('Outros', lista), cor: COR_OUTROS, outros: true, membros: regra.outros.map((x) => x.g) });
   }
+  // bolhas fora do Top N (sem "Outros") não entram em nada
+  for (const x of todos) if (!M.grupos.some((g) => g.g === x.g) && !regra.outros.includes(x)) x.itens.forEach((it) => { it.bolha = null; });
   M.escondidos = regra.escondidos;
-  M.total = resumir('Total', itens);
+  M.totalGeral = resumirLmapa('Total', itens);
+  aplicarFaixaLmapa();
+}
+function resumirLmapa(g, lista) {
+  const r = lista.reduce((s, it) => s + it.mR, 0);
+  const u = lista.reduce((s, it) => s + it.mU, 0);
+  return {
+    g, itens: lista, skus: new Set(lista.map((it) => it.sku)).size, lancs: new Set(lista.map((it) => it.unidade)).size,
+    r, u, preco: u > 0 ? r / u : null, L: lista.length ? Math.min(...lista.map((it) => it.L)) : null, el: lista.some((it) => it.el),
+  };
+}
+
+// slicers dos eixos: só as bolhas dentro da faixa valem para cards e tabela
+function bolhaNaFaixa(g) {
+  const f = estado.lmapa.faixa;
+  if (!f) return true;
+  return g.u >= f.x[0] && g.u <= f.x[1] && g.r >= f.y[0] && g.r <= f.y[1];
+}
+function aplicarFaixaLmapa() {
+  const M = estado.lmapa;
+  const dentro = new Set(M.grupos.filter(bolhaNaFaixa).map((g) => g.g));
+  M.itensFaixa = M.dados.itens.filter((it) => it.bolha && dentro.has(it.bolha));
+  montarTabelaLmapa();
   desenharLmapa();
 }
 
-function itensSelecionadosLmapa() {
+// condição de uma linha da tabela aplicada a um SKU lançado
+const condLmapa = (valores, dims) => (it) => valores.every((v, i) => valorLanc(it, dims[i]) === v);
+// SKUs que valem para gráfico (destaque) e cards: faixa dos eixos + drill + linhas selecionadas
+function itensFiltradosLmapa() {
   const M = estado.lmapa;
-  if (!M.dados) return [];
-  if (!M.selecao) return itensCatLmapa();
-  const g = M.grupos.find((x) => x.g === M.selecao);
-  return g ? g.itens : M.dados.itens;
+  let lista = M.itensFaixa || [];
+  const topo = M.drillCaminho[M.drillCaminho.length - 1];
+  if (topo) lista = lista.filter(topo.cond);
+  if (M.selecao.size) { const conds = [...M.selecao.values()]; lista = lista.filter((it) => conds.some((f) => f(it))); }
+  return lista;
 }
+const filtradoLmapa = () => estado.lmapa.drillCaminho.length > 0 || estado.lmapa.selecao.size > 0;
 
 function desenharLmapa() {
   atualizarKpisLmapa();
@@ -5960,19 +5961,18 @@ function desenharLmapa() {
 
 function atualizarKpisLmapa() {
   const M = estado.lmapa;
-  const itens = itensSelecionadosLmapa();
+  const itens = itensFiltradosLmapa();
   const r = itens.reduce((s, it) => s + it.mR, 0);
   const u = itens.reduce((s, it) => s + it.mU, 0);
   const rotulo = textoValoresLmapa();
-  const cards = [
+  $('kpis-lmapa').innerHTML = htmlCards([
     ['kpi-cont', 'Nº de lançamentos', inteiro(new Set(itens.map((it) => it.unidade)).size)],
     ['kpi-cont', 'Nº de SKUs lançados', inteiro(new Set(itens.map((it) => it.sku)).size)],
     ['kpi-rcd', `RCD (${rotulo})`, abreviar(r)],
     ['kpi-und', `UND (${rotulo})`, abreviar(u)],
     ['kpi-rcd', 'RCD/UND médio', reais(u > 0 ? r / u : null)],
-    ['kpi-cont', 'Bolhas no mapa', inteiro(M.grupos.length)],
-  ];
-  $('kpis-lmapa').innerHTML = htmlCards(cards);
+    ['kpi-cont', 'Bolhas na faixa dos eixos', `${inteiro(M.grupos.filter(bolhaNaFaixa).length)} <small>de ${inteiro(M.grupos.length)}</small>`],
+  ]);
 }
 function textoValoresLmapa() {
   const v = $('lmapa-valores').value;
@@ -5983,51 +5983,56 @@ function desenharGraficoLmapa() {
   const M = estado.lmapa;
   const el = $('grafico-lmapa');
   if (!estado.graficos['grafico-lmapa']) {
-    estado.graficos['grafico-lmapa'] = echarts.init(el);
-    estado.graficos['grafico-lmapa'].on('click', (p) => {
-      if (p.seriesType === 'scatter' && p.data && p.data.grupo) selecionarLmapa(p.data.grupo);
-    });
+    const g0 = echarts.init(el);
+    estado.graficos['grafico-lmapa'] = g0;
+    g0.on('click', (p) => { if (p.seriesType === 'scatter' && p.data && p.data.grupo) clicarBolhaLmapa(p.data.grupo); });
+    // slicers: a faixa visível dos eixos filtra o resto da página
+    g0.on('datazoom', () => { clearTimeout(M.tempoZoom); M.tempoZoom = setTimeout(lerZoomLmapa, 200); });
   }
   const grafico = estado.graficos['grafico-lmapa'];
   const log = $('lmapa-log').checked;
-  // no modo logarítmico, bolhas com zero não têm onde ficar
-  const grupos = M.grupos.filter((g) => !log || (g.r > 0 && g.u > 0));
-  const maxSkus = Math.max(1, ...grupos.map((g) => g.skus));
+  const grupos = M.grupos.filter((g) => !log || (g.r > 0 && g.u > 0)); // no log, zero não tem onde ficar
+  // tabela clicada (seleção/drill): destaca as bolhas que têm esses SKUs; no drill, as outras somem
+  const comFiltro = filtradoLmapa();
+  const ativas = new Set(itensFiltradosLmapa().map((it) => it.bolha));
+  const visiveis = M.drillCaminho.length ? grupos.filter((g) => ativas.has(g.g)) : grupos;
+  const maxSkus = Math.max(1, ...visiveis.map((g) => g.skus));
   const tamanho = (n) => 14 + 56 * Math.sqrt(n / maxSkus); // área proporcional ao nº de SKUs
-  const comRotulo = grupos.length <= 25;
-  const sel = M.selecao;
-  const series = grupos.map((g) => ({
-    name: g.g, type: 'scatter', z: 3,
-    itemStyle: {
-      color: g.cor, opacity: sel && sel !== g.g ? 0.25 : 0.78,
-      borderColor: sel === g.g ? '#2B2B2B' : g.el ? '#045b7b' : '#FFFFFF', borderWidth: sel === g.g ? 2.5 : g.el ? 2 : 1,
-      borderType: g.el && sel !== g.g ? 'dashed' : 'solid',
-    },
-    emphasis: { focus: 'self', itemStyle: { opacity: 1 } },
-    data: [{ value: [g.u, g.r], symbolSize: tamanho(g.skus), grupo: g.g }],
-    label: {
-      show: comRotulo || g.skus >= maxSkus * 0.3, position: 'right', fontSize: 10, color: '#2B2B2B',
-      formatter: () => (g.g.length > 22 ? g.g.slice(0, 21) + '…' : g.g),
-    },
-  }));
-  // linha de referência: RCD/UND médio de todos os lançamentos (preço constante)
-  const preco = M.total.u > 0 ? M.total.r / M.total.u : null;
+  const comRotulo = visiveis.length <= 25;
+  const series = visiveis.map((g) => {
+    const apagada = comFiltro && !ativas.has(g.g);
+    return {
+      name: g.g, type: 'scatter', z: 3,
+      itemStyle: {
+        color: g.cor, opacity: apagada ? 0.18 : 0.8,
+        borderColor: comFiltro && !apagada ? '#2B2B2B' : g.el ? '#045b7b' : '#FFFFFF',
+        borderWidth: comFiltro && !apagada ? 2 : g.el ? 2 : 1, borderType: g.el && !comFiltro ? 'dashed' : 'solid',
+      },
+      emphasis: { focus: 'self', itemStyle: { opacity: 1 } },
+      data: [{ value: [g.u, g.r], symbolSize: tamanho(g.skus), grupo: g.g }],
+      label: {
+        show: !apagada && (comRotulo || g.skus >= maxSkus * 0.3), position: 'right', fontSize: 10, color: '#2B2B2B',
+        formatter: () => (g.g.length > 22 ? g.g.slice(0, 21) + '…' : g.g),
+      },
+    };
+  });
+  // linha de referência: RCD/UND médio de todas as bolhas
+  const preco = M.totalGeral.u > 0 ? M.totalGeral.r / M.totalGeral.u : null;
   if ($('lmapa-ref').checked && preco && grupos.length) {
     const xs = grupos.map((g) => g.u).filter((x) => x > 0);
     const x0 = log ? Math.min(...xs) / 2 : 0;
     const x1 = Math.max(...xs) * 1.1;
     series.push({
       name: '__preco', type: 'line', silent: true, symbol: 'none', z: 1, tooltip: { show: false },
-      lineStyle: { color: '#999', type: 'dashed', width: 1.5 },
-      data: [[x0, x0 * preco], [x1, x1 * preco]],
+      lineStyle: { color: '#999', type: 'dashed', width: 1.5 }, data: [[x0, x0 * preco], [x1, x1 * preco]],
       endLabel: { show: true, formatter: `RCD/UND médio ${reais(preco)}`, color: '#777', fontSize: 10 },
     });
   }
   const eixo = (nome, gap) => ({
     type: log ? 'log' : 'value', name: nome, nameLocation: 'middle', nameGap: gap, nameTextStyle: { color: '#555', fontWeight: 'bold' },
-    axisLabel: { formatter: (v) => abreviar(v) }, splitLine: { lineStyle: { color: '#EEE' } }, scale: !log,
-    ...(log ? {} : { min: 0 }),
+    axisLabel: { formatter: (v) => abreviar(v) }, splitLine: { lineStyle: { color: '#EEE' } }, scale: !log, ...(log ? {} : { min: 0 }),
   });
+  const z = M.zoom || { x: [0, 100], y: [0, 100] };
   grafico.setOption({
     animation: false,
     legend: { show: false, data: grupos.map((g) => g.g), selected: Object.fromEntries(grupos.map((g) => [g.g, !M.ocultas.has(g.g)])) },
@@ -6038,27 +6043,59 @@ function desenharGraficoLmapa() {
         if (!g) return '';
         return `<b>${escaparHtml(g.g)}</b>${g.el ? ' <span class="tag-el">EL</span>' : ''}<br>
           Nº de SKUs: <b>${inteiro(g.skus)}</b> · lançamentos: ${inteiro(g.lancs)}<br>
-          RCD: <b>${inteiro(g.r)}</b> (${percentual(divisao(g.r, M.total.r))})<br>
-          UND: <b>${inteiro(g.u)}</b> (${percentual(divisao(g.u, M.total.u))})<br>
+          RCD: <b>${inteiro(g.r)}</b> (${percentual(divisao(g.r, M.totalGeral.r))})<br>
+          UND: <b>${inteiro(g.u)}</b> (${percentual(divisao(g.u, M.totalGeral.u))})<br>
           RCD/UND: <b>${reais(g.preco)}</b>${g.outros ? `<br>Outros: ${inteiro(g.membros.length)} itens` : ''}`;
       },
     },
-    grid: { left: 84, right: 130, top: 24, bottom: 48 },
+    grid: { left: 84, right: 150, top: 24, bottom: 84 },
     xAxis: eixo(`UND (${textoValoresLmapa()})`, 30),
     yAxis: eixo(`RCD (${textoValoresLmapa()})`, 62),
+    // slicers: barra embaixo (eixo X) e à direita (eixo Y); a roda do mouse também aproxima
+    dataZoom: [
+      { type: 'slider', xAxisIndex: 0, filterMode: 'none', bottom: 8, height: 18, start: z.x[0], end: z.x[1], labelFormatter: (v) => abreviar(v), showDetail: true },
+      { type: 'slider', yAxisIndex: 0, filterMode: 'none', right: 12, width: 18, start: z.y[0], end: z.y[1], labelFormatter: (v) => abreviar(v), showDetail: true },
+      { type: 'inside', xAxisIndex: 0, filterMode: 'none', start: z.x[0], end: z.x[1] },
+      { type: 'inside', yAxisIndex: 0, filterMode: 'none', start: z.y[0], end: z.y[1] },
+    ],
     series,
   }, true);
   grafico.resize();
-  desenharLegendaLmapa(grupos);
+  desenharLegendaLmapa(visiveis.filter(bolhaNaFaixa)); // legenda só com as bolhas dentro da faixa dos eixos
   const notas = [];
   if (!M.dados || !M.dados.itens.length) notas.push('Nenhum lançamento no período escolhido (confira "Lançados desde" e os filtros).');
   if (M.escondidos) notas.push(`${inteiro(M.escondidos)} bolhas fora do Top N não aparecem.`);
   if (log && grupos.length < M.grupos.length) notas.push(`${inteiro(M.grupos.length - grupos.length)} bolhas com valor zero não aparecem na escala logarítmica.`);
-  const cats = NIVEIS_TAX.filter((k) => M.cats && M.cats[k] && M.cats[k].valores.size);
-  if (cats.length) notas.push(`Filtrado por ${cats.map((k) => `${rotuloDim(k)}: ${[...M.cats[k].valores].join(', ')}`).join('; ')}.`);
-  notas.push('Tamanho da bolha = nº de SKUs lançados. Bolhas com borda tracejada têm ELs.');
+  if (M.faixa) notas.push(`Faixa dos eixos: UND ${abreviar(M.faixa.x[0])} a ${abreviar(M.faixa.x[1])}; RCD ${abreviar(M.faixa.y[0])} a ${abreviar(M.faixa.y[1])} — cards e tabela consideram só as bolhas dentro dela.`);
+  notas.push('Arraste as barras dos eixos (ou use a roda do mouse) para aproximar. Tamanho da bolha = nº de SKUs; borda tracejada = tem EL.');
   $('nota-lmapa').textContent = notas.join(' ');
+  $('btn-zoom-lmapa').hidden = !M.faixa;
 }
+
+// lê a faixa visível dos eixos depois de mexer nos slicers
+function lerZoomLmapa() {
+  const M = estado.lmapa;
+  const g = estado.graficos['grafico-lmapa'];
+  if (!g) return;
+  const dz = g.getOption().dataZoom || [];
+  const pct = (i) => [dz[i] ? dz[i].start : 0, dz[i] ? dz[i].end : 100];
+  M.zoom = { x: pct(0), y: pct(1) };
+  const inteira = M.zoom.x[0] <= 0 && M.zoom.x[1] >= 100 && M.zoom.y[0] <= 0 && M.zoom.y[1] >= 100;
+  if (inteira) M.faixa = null;
+  else {
+    const ext = (dim) => g.getModel().getComponent(dim + 'Axis', 0).axis.scale.getExtent();
+    M.faixa = { x: ext('x'), y: ext('y') };
+  }
+  limparFiltrosTabelaLmapa();
+  aplicarFaixaLmapa();
+}
+$('btn-zoom-lmapa').addEventListener('click', () => {
+  const M = estado.lmapa;
+  M.zoom = null;
+  M.faixa = null;
+  limparFiltrosTabelaLmapa();
+  aplicarFaixaLmapa();
+});
 
 function desenharLegendaLmapa(grupos) {
   const M = estado.lmapa;
@@ -6078,6 +6115,7 @@ $('legenda-lmapa').addEventListener('click', (e) => {
   if (estado.graficos['grafico-lmapa']) estado.graficos['grafico-lmapa'].dispatchAction({ type: 'legendToggleSelect', name: nome });
 });
 
+// ----- Tabela (matriz com níveis, como nas outras páginas) -----
 const COLUNAS_LMAPA = [
   { id: 'skus', titulo: 'Nº de SKUs', tipo: 'int' },
   { id: 'lancs', titulo: 'Nº de lançamentos', tipo: 'int' },
@@ -6088,56 +6126,131 @@ const COLUNAS_LMAPA = [
   { id: 'msU', titulo: 'Part. UND', tipo: 'pct', cor: '#F2C94C' },
   { id: 'preco', titulo: 'RCD/UND', tipo: 'rs' },
 ];
+function montarTabelaLmapa() {
+  const M = estado.lmapa;
+  const dims = M.dimsTabela;
+  const novo = (nome, nivel, caminho, valores) => ({ nome, nivel, caminho, valores, filhos: new Map(), lista: [] });
+  const raiz = novo('Total', -1, '', []);
+  for (const it of M.itensFaixa || []) {
+    raiz.lista.push(it);
+    let no = raiz;
+    dims.forEach((k, i) => {
+      const v = valorLanc(it, k);
+      if (!no.filhos.has(v)) no.filhos.set(v, novo(v, i, no.caminho + SEP + v, [...no.valores, v]));
+      no = no.filhos.get(v);
+      no.lista.push(it);
+    });
+  }
+  Object.assign(raiz, resumirLmapa('Total', raiz.lista));
+  const completarTudo = (no) => {
+    if (no !== raiz) Object.assign(no, resumirLmapa(no.nome, no.lista));
+    no.msR = divisao(no.r, raiz.r);
+    no.msU = divisao(no.u, raiz.u);
+    no.filhos.forEach(completarTudo);
+  };
+  completarTudo(raiz);
+  M.tabela = { raiz, dims: [...dims] };
+}
+
 function desenharTabelaLmapa() {
   const M = estado.lmapa;
-  const linhas = M.grupos.map((g) => ({ ...g, msR: divisao(g.r, M.total.r), msU: divisao(g.u, M.total.u) }));
+  if (!M.tabela) return;
+  const { raiz, dims } = M.tabela;
+  const ultimoNivel = dims.length - 1;
   const { col, desc } = M.ordem;
-  linhas.sort((a, b) => {
-    if (a.outros !== b.outros) return a.outros ? 1 : -1; // "Outros" sempre por último
-    if (col === 'nome') return (desc ? -1 : 1) * String(a.g).localeCompare(String(b.g), 'pt-BR');
+  const ordenar = (lista) => lista.sort((a, b) => {
+    if (col === 'nome') return (desc ? -1 : 1) * String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true });
     const va = valido(a[col]) ? a[col] : -Infinity, vb = valido(b[col]) ? b[col] : -Infinity;
     return desc ? vb - va : va - vb;
   });
-  M.linhas = linhas;
+  const visiveis = [];
+  let cortou = false;
+  const percorrer = (no) => {
+    for (const f of ordenar([...no.filhos.values()])) {
+      if (visiveis.length >= MAX_LINHAS_TABELA) { cortou = true; return; }
+      visiveis.push(f);
+      if (f.nivel < ultimoNivel && !soSemDetalhamento(f) && M.expandidos.has(f.caminho)) percorrer(f);
+    }
+  };
+  const nivelBase = dims.length ? linhasDoDrill(raiz, M.drillCaminho, ultimoNivel, percorrer, visiveis) : 0;
+  const baseDrill = noDoDrill(raiz, M.drillCaminho) || raiz;
+  M.linhas = visiveis;
   const maximos = {};
-  for (const c of COLUNAS_LMAPA) if (c.cor) maximos[c.id] = Math.max(0, ...linhas.filter((l) => !l.outros).map((l) => l[c.id] || 0));
+  for (const l of visiveis) for (const c of COLUNAS_LMAPA) {
+    if (!c.cor) continue;
+    const k = c.id + '|' + l.nivel;
+    maximos[k] = Math.max(maximos[k] || 0, valido(l[c.id]) ? l[c.id] : 0);
+  }
   const texto = (l, c) => {
     const v = l[c.id];
     if (c.tipo === 'data') return valido(v) ? rotuloTempo(v) : '-';
-    if (c.tipo === 'int') return inteiro(v);
     if (c.tipo === 'rs') return reais(v);
     if (c.tipo === 'pct') return percentual(v);
     return inteiro(v);
   };
   const celula = (l, c, barra) => {
     const v = l[c.id];
-    if (barra && c.cor && maximos[c.id] > 0 && valido(v) && v > 0 && !l.outros) {
-      return `<td class="cel-barra"><div class="barra" style="width:${Math.min(100, (v / maximos[c.id]) * 100)}%;background:${c.cor}"></div><span>${texto(l, c)}</span></td>`;
+    const max = maximos[c.id + '|' + l.nivel];
+    if (barra && c.cor && max > 0 && valido(v) && v > 0) {
+      return `<td class="cel-barra"><div class="barra" style="width:${Math.min(100, (v / max) * 100)}%;background:${c.cor}"></div><span>${texto(l, c)}</span></td>`;
     }
     return `<td>${texto(l, c)}</td>`;
   };
   const seta = (id) => (col === id ? (desc ? ' ▼' : ' ▲') : '');
-  const titulo = M.dims.length ? M.dims.map(rotuloDimLanc).join(' › ') : '(sem dimensão)';
-  const total = { ...M.total, msR: 1, msU: 1 };
-  $('tabela-lmapa').innerHTML = `<thead><tr><th data-col="nome">${escaparHtml(titulo)}${seta('nome')}</th>
+  const titulo = dims.length ? dims.map(rotuloDimLanc).join(' › ') : '(sem dimensão)';
+  const haSelecao = M.selecao.size > 0;
+  const selecionada = (caminho) => [...M.selecao.keys()].some((c) => caminho === c || caminho.startsWith(c + SEP));
+  const corpo = visiveis.map((l, i) => {
+    const podeAbrir = l.nivel < ultimoNivel && !soSemDetalhamento(l);
+    const aberto = M.expandidos.has(l.caminho);
+    const botao = podeAbrir
+      ? `<button class="btn-exp" data-i="${i}" title="${aberto ? 'Recolher' : 'Expandir'}">${aberto ? '−' : '+'}</button>`
+      : '<span class="btn-exp-vazio"></span>';
+    const classes = [`nivel-${Math.min(l.nivel, 3)}`];
+    if (haSelecao) classes.push(M.selecao.has(l.caminho) ? 'selecionada' : selecionada(l.caminho) ? '' : 'apagada');
+    return `<tr class="${classes.join(' ')}" data-i="${i}">
+      <td style="padding-left:${8 + (l.nivel - nivelBase) * 20}px">${botao}${escaparHtml(l.nome)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
+      ${COLUNAS_LMAPA.map((c) => celula(l, c, true)).join('')}</tr>`;
+  }).join('');
+  const nomeTotal = M.drillCaminho.length ? `Total — ${escaparHtml(M.drillCaminho.map((e) => e.nome).join(' › '))}` : 'Total';
+  $('tabela-lmapa').innerHTML = `<thead><tr><th data-col="nome" class="${col === 'nome' ? 'ordenada' : ''}">${escaparHtml(titulo)}${seta('nome')}</th>
       ${COLUNAS_LMAPA.map((c) => `<th data-col="${c.id}" class="${col === c.id ? 'ordenada' : ''}">${c.titulo}${seta(c.id)}</th>`).join('')}</tr></thead>
-    <tbody>${linhas.map((l, i) => `<tr class="${l.outros ? 'linha-outros' : ''}${M.selecao ? (M.selecao === l.g ? ' selecionada' : ' apagada') : ''}" data-i="${i}">
-      <td><span class="leg-cor" style="background:${l.cor};border-radius:50%;display:inline-block;width:10px;height:10px;margin-right:6px"></span>${escaparHtml(l.g)}${l.el ? '<span class="tag-el">EL</span>' : ''}</td>
-      ${COLUNAS_LMAPA.map((c) => celula(l, c, true)).join('')}</tr>`).join('')}</tbody>
-    <tfoot><tr><td>Total</td>${COLUNAS_LMAPA.map((c) => celula(total, c, false)).join('')}</tr></tfoot>`;
-  $('btn-limpar-selecao-lmapa').hidden = !M.selecao;
-  $('dica-selecao-lmapa').textContent = M.selecao
-    ? `Cards filtrados por: ${M.selecao}.`
-    : 'Clique numa bolha ou numa linha para destacar e filtrar os cards.';
+    <tbody>${corpo || `<tr><td colspan="${COLUNAS_LMAPA.length + 1}" class="cat-vazio">Nenhum lançamento na faixa escolhida.</td></tr>`}</tbody>
+    <tfoot><tr><td>${nomeTotal}</td>${COLUNAS_LMAPA.map((c) => celula(baseDrill, c, false)).join('')}</tr></tfoot>`;
+  $('btn-expandir-lmapa').hidden = $('btn-recolher-lmapa').hidden = dims.length < 2;
+  $('btn-limpar-selecao-lmapa').hidden = !haSelecao;
+  $('btn-subir-lmapa').hidden = !M.drillCaminho.length;
+  $('drill-caminho-lmapa').textContent = textoDrill(M.drillCaminho);
+  $('dica-selecao-lmapa').textContent = haSelecao
+    ? `${M.selecao.size} ${M.selecao.size > 1 ? 'linhas selecionadas filtram' : 'linha selecionada filtra'} o gráfico e os cards.`
+    : estado.drill ? 'Drill-down ligado: clique numa linha para entrar nela; ⬆ Voltar sobe um nível.'
+      : 'Clique em uma linha para filtrar o gráfico e os cards (Ctrl+clique para várias).';
+  $('nota-tabela-lmapa').textContent = cortou ? `Mostrando as primeiras ${inteiro(MAX_LINHAS_TABELA)} linhas.` : '';
 }
 
-function selecionarLmapa(grupo) {
+function aplicarSelecaoLmapa() {
+  atualizarKpisLmapa();
+  desenharGraficoLmapa();
+  desenharTabelaLmapa();
+}
+// clique numa bolha = selecionar na tabela as linhas da bolha (quando a tabela começa pela mesma dimensão)
+function clicarBolhaLmapa(grupo) {
   const M = estado.lmapa;
-  M.selecao = M.selecao === grupo ? null : grupo;
-  desenharLmapa();
+  const caminho = 'bolha' + SEP + grupo;
+  if (M.selecao.has(caminho) && M.selecao.size === 1) M.selecao.clear();
+  else M.selecao = new Map([[caminho, (it) => it.bolha === grupo]]);
+  aplicarSelecaoLmapa();
 }
 $('tabela-lmapa').addEventListener('click', (e) => {
   const M = estado.lmapa;
+  if (!M.tabela) return;
+  const botao = e.target.closest('.btn-exp');
+  if (botao) {
+    const { caminho } = M.linhas[Number(botao.dataset.i)];
+    if (M.expandidos.has(caminho)) M.expandidos.delete(caminho); else M.expandidos.add(caminho);
+    desenharTabelaLmapa();
+    return;
+  }
   const th = e.target.closest('th');
   if (th) {
     const col = th.dataset.col;
@@ -6145,22 +6258,48 @@ $('tabela-lmapa').addEventListener('click', (e) => {
     desenharTabelaLmapa();
     return;
   }
-  const tr = e.target.closest('tbody tr');
-  if (tr) selecionarLmapa(M.linhas[Number(tr.dataset.i)].g);
+  const tr = e.target.closest('tbody tr[data-i]');
+  if (!tr) return;
+  const linha = M.linhas[Number(tr.dataset.i)];
+  const cond = condLmapa(linha.valores, M.tabela.dims);
+  if (estado.drill) {
+    // entra na linha: as outras somem e gráfico e cards ficam só com ela (⬆ volta)
+    if (noDoDrill(M.tabela.raiz, M.drillCaminho) === linha) return;
+    M.drillCaminho.push({ valores: [...linha.valores], nome: linha.nome, nivel: linha.nivel, cond, no: linha });
+    M.selecao.clear();
+  } else if (e.ctrlKey || e.metaKey) {
+    if (M.selecao.has(linha.caminho)) M.selecao.delete(linha.caminho); else M.selecao.set(linha.caminho, cond);
+  } else if (M.selecao.has(linha.caminho) && M.selecao.size === 1) {
+    M.selecao.clear();
+  } else {
+    M.selecao = new Map([[linha.caminho, cond]]);
+  }
+  aplicarSelecaoLmapa();
 });
-$('btn-limpar-selecao-lmapa').addEventListener('click', () => { estado.lmapa.selecao = null; desenharLmapa(); });
+$('btn-subir-lmapa').addEventListener('click', () => { estado.lmapa.drillCaminho.pop(); estado.lmapa.selecao.clear(); aplicarSelecaoLmapa(); });
+$('btn-limpar-selecao-lmapa').addEventListener('click', () => { estado.lmapa.selecao.clear(); aplicarSelecaoLmapa(); });
+$('btn-expandir-lmapa').addEventListener('click', () => {
+  const M = estado.lmapa;
+  if (!M.tabela) return;
+  const abrir = (no) => no.filhos.forEach((f) => { if (f.nivel < M.tabela.dims.length - 1) { M.expandidos.add(f.caminho); abrir(f); } });
+  abrir(M.tabela.raiz);
+  desenharTabelaLmapa();
+});
+$('btn-recolher-lmapa').addEventListener('click', () => { estado.lmapa.expandidos = new Set(); desenharTabelaLmapa(); });
+
 function lerExibicaoLmapa() {
   const n = parseInt($('lmapa-topn').value, 10);
   const auto80 = $('lmapa-80').checked;
   estado.lmapa.exib = { topN: Number.isFinite(n) && n > 0 ? n : null, outros: $('lmapa-outros').checked, auto80 };
   $('lmapa-topn').disabled = auto80;
   $('lmapa-outros').disabled = auto80;
-  estado.lmapa.selecao = null;
+  limparFiltrosTabelaLmapa();
   calcularLmapa();
 }
 ['lmapa-data', 'lmapa-nivel', 'lmapa-ini', 'lmapa-fim'].forEach((id) => $(id).addEventListener('change', atualizarLmapa));
-$('lmapa-valores').addEventListener('change', calcularLmapa);
-['lmapa-log', 'lmapa-ref'].forEach((id) => $(id).addEventListener('change', desenharGraficoLmapa));
+$('lmapa-valores').addEventListener('change', () => { estado.lmapa.zoom = null; estado.lmapa.faixa = null; calcularLmapa(); });
+$('lmapa-log').addEventListener('change', () => { estado.lmapa.zoom = null; estado.lmapa.faixa = null; limparFiltrosTabelaLmapa(); aplicarFaixaLmapa(); });
+$('lmapa-ref').addEventListener('change', desenharGraficoLmapa);
 $('lmapa-topn').addEventListener('input', lerExibicaoLmapa);
 ['lmapa-outros', 'lmapa-80'].forEach((id) => $(id).addEventListener('change', lerExibicaoLmapa));
 
