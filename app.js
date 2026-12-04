@@ -892,6 +892,7 @@ function periodosGrafico() {
 }
 
 async function atualizarGraficos() {
+  if ($('sel-tipo').value === 'lancamentos') return atualizarGraficosEstagios();
   const dims = estado.dimsGrafico;
   const per = periodosGrafico();
   const grupo = dims.length ? `concat_ws(' | ', ${dims.map(exprDim).join(', ')})` : `'Total'`;
@@ -902,9 +903,54 @@ async function atualizarGraficos() {
   desenharGraficos();
 }
 
+// "Barras empilhadas lançamentos": cada período empilhado em Lançamentos / Maduros / Em descontinuação,
+// com os mesmos critérios (e as mesmas escolhas) da página Lançamentos Mapa
+async function atualizarGraficosEstagios() {
+  const per = periodosGrafico();
+  const N = estado.meses.length;
+  if (!N) { ultimoGrafico = null; $('nota-grafico').textContent = 'A base não tem colunas mensais: não dá para identificar lançamentos.'; return; }
+  const venda = $('lmapa-data').value === 'venda';
+  const un = $('lmapa-nivel').value === 'marca' ? 'd_produto' : 'd_apres';
+  const ini = Number($('lmapa-ini').value) || 0;
+  let fim = Number($('lmapa-fim').value);
+  if (!Number.isFinite(fim)) fim = N - 1;
+  const queda = Number($('lmapa-desc').value) / 100;
+  const { lancSku, mesEL } = exprMesLancSku(venda);
+  const somas = per.colunas.map((c, i) => `SUM(${colExpr('rcd', c)}) r_${i}, SUM(${colExpr('und', c)}) u_${i}`).join(', ');
+  const pico = 'greatest(m1, m2, m3, m4)';
+  const linhas = await consultar(`WITH b AS (
+      SELECT *, CASE WHEN is_el THEN ${mesEL} ELSE ${lancSku} END AS l_sku, ${un} AS unidade FROM fato ${whereAnalise()}
+    ), u AS (
+      SELECT unidade, min(l_sku) AS l, ${[0, 1, 2, 3, 4].map((k) => `SUM(COALESCE(rcd_MAT${k}, 0)) AS m${k}`).join(', ')} FROM b GROUP BY 1
+    ), c AS (
+      SELECT unidade, CASE WHEN l BETWEEN ${ini} AND ${fim} THEN 'lanc'
+        WHEN ${pico} > 0 AND m0 <= ${pico} * ${1 - queda} THEN 'desc' ELSE 'mad' END AS est FROM u
+    )
+    SELECT c.est, COUNT(DISTINCT b.unidade) AS n, ${somas} FROM b JOIN c USING (unidade) GROUP BY 1`);
+  ultimoGrafico = { linhas, per, estagios: true };
+  desenharGraficos();
+}
+
 function desenharGraficos() {
   if (!ultimoGrafico) return;
   const { linhas, per } = ultimoGrafico;
+  if (ultimoGrafico.estagios) {
+    if ($('sel-tipo').value !== 'lancamentos') { atualizarGraficos(); return; }
+    const porEst = Object.fromEntries(linhas.map((l) => [l.est, l]));
+    const grupos = ESTAGIOS.map((e) => ({ nome: e.nome, cor: e.cor, linha: { g: e.nome, ...(porEst[e.id] || {}) } }));
+    const totalGeral = {};
+    for (const l of linhas) somarCampos(totalGeral, l, per.colunas.flatMap((_, i) => ['r_' + i, 'u_' + i]));
+    desenharGrafico('grafico-rcd', grupos, 'r_', per, totalGeral, 'empilhado');
+    desenharGrafico('grafico-und', grupos, 'u_', per, totalGeral, 'empilhado');
+    desenharLegenda(grupos);
+    const nivel = $('lmapa-nivel').value === 'marca' ? 'marcas' : 'apresentações';
+    $('nota-grafico').textContent = `Lançamentos = lançados de ${estado.meses[Number($('lmapa-ini').value) || 0]} a ${estado.meses[Number($('lmapa-fim').value)] || '-'}`
+      + ` (${$('lmapa-data').value === 'venda' ? '1º mês com venda' : 'data de cadastro'}); Em descontinuação = RCD MAT atual ${$('lmapa-desc').value}% ou mais abaixo do maior MAT entre MAT-4 e MAT-1; Maduros = os demais.`
+      + ` Classificação por ${nivel}, com as escolhas da página Lançamentos Mapa (o seletor "Gráfico" desta página não é usado neste tipo).`
+      + ` ${ESTAGIOS.map((e) => `${e.nome}: ${inteiro((porEst[e.id] || {}).n || 0)} ${nivel}`).join(' · ')}.`;
+    return;
+  }
+  if ($('sel-tipo').value === 'lancamentos') { atualizarGraficos(); return; }
   if ($('sel-tipo').value === 'waterfall') {
     const n = estado.exib.topN || 5;
     desenharWaterfall('grafico-rcd', linhas, 'r_', per, n);
@@ -1599,7 +1645,7 @@ $('btn-trocar').addEventListener('click', () => {
 
 $('btn-zerar').addEventListener('click', zerarFiltros);
 $('sel-tempo').addEventListener('change', atualizarAnalise);
-$('sel-tipo').addEventListener('change', desenharGraficos);
+$('sel-tipo').addEventListener('change', desenharGraficos); // troca de/para "lançamentos" busca os dados de novo
 $('exib-topn').addEventListener('input', lerExibicao);
 $('exib-outros').addEventListener('change', lerExibicao);
 $('exib-80').addEventListener('change', lerExibicao);
@@ -4303,19 +4349,25 @@ function renderizarSeletoresLanc() {
 
 // Busca na base os SKUs lançados no período (com os valores de todos os meses).
 // Usada pelas páginas Lançamentos Mercado e Lançamentos Mapa.
+// mês de lançamento de cada SKU (índice na base): cadastro ou primeiro mês com unidades > 0
+// (vendendo já no 1º mês da base = lançado antes da base: −1, fica fora de qualquer período).
+// As ELs são lançadas no 1º mês do MAT atual.
+function exprMesLancSku(venda) {
+  const N = estado.meses.length;
+  const janela = indicesJanela('MAT', 0);
+  const mesEL = janela.length ? janela[0] : Math.max(0, N - 12);
+  const lancSku = venda
+    ? `COALESCE(${estado.meses.map((_, i) => `CASE WHEN und_m${i} > 0 THEN ${i || -1} END`).join(', ')})`
+    : `lanc_cad - ${estado.mesesObj[0].indice}`;
+  return { lancSku, mesEL };
+}
+
 async function buscarLancamentos({ venda, marca, ini, fim, aoCorrigirFim }) {
   const N = estado.meses.length;
   const NT = N + (elLigado() ? 12 : 0); // com as ELs ligadas, a linha do tempo inclui os 12 meses do MAT+1
-  const idx0 = estado.mesesObj[0].indice;
-  const janela = indicesJanela('MAT', 0);
-  const mesEL = janela.length ? janela[0] : Math.max(0, N - 12);
   if (!Number.isFinite(fim)) fim = N - 1;
   if (ini > fim) { fim = ini; if (aoCorrigirFim) aoCorrigirFim(fim); }
-  // mês de lançamento de cada SKU: cadastro ou primeiro mês com unidades > 0
-  // (vendendo já no 1º mês da base = lançado antes da base: −1, fica fora do período)
-  const lancSku = venda
-    ? `COALESCE(${estado.meses.map((_, i) => `CASE WHEN und_m${i} > 0 THEN ${i || -1} END`).join(', ')})`
-    : `lanc_cad - ${idx0}`;
+  const { lancSku, mesEL } = exprMesLancSku(venda);
   const unidade = marca ? 'd_produto' : 'd_apres';
   const dims = estado.dims.map((d) => `d_${d.key} AS "k_${d.key}"`);
   const valores = [];
