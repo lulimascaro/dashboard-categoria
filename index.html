@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard de Mercado Farmacêutico</title>
   <!-- Ao publicar uma nova versão, atualize o número "?v=" nas duas linhas abaixo -->
-  <link rel="stylesheet" href="style.css?v=20261203-2">
+  <link rel="stylesheet" href="style.css?v=20261204-1">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
-  <script type="module" src="app.js?v=20261203-2"></script>
-  <script type="module" src="el.js?v=20261203-2"></script>
-  <script type="module" src="compilado.js?v=20261203-2"></script>
+  <script type="module" src="app.js?v=20261204-1"></script>
+  <script type="module" src="el.js?v=20261204-1"></script>
+  <script type="module" src="compilado.js?v=20261204-1"></script>
 </head>
 <body>
 
@@ -498,7 +498,14 @@
     <!-- Lançamentos Mapa (bolhas: RCD × UND, tamanho = nº de SKUs) -->
     <main id="pagina-lmapa" class="pagina" hidden>
       <div class="barra-seletores barra-lanc">
-        <div class="seletor"><span>Bolhas por</span><div class="dropdown" id="dd-bolhas-lmapa"></div></div>
+        <label>Gráfico
+          <select id="lmapa-tipo">
+            <option value="bolhas">Bolhas (RCD × UND)</option>
+            <option value="empilhado">Barras empilhadas</option>
+            <option value="cem">Barras 100% empilhadas</option>
+          </select>
+        </label>
+        <div class="seletor"><span>Legenda</span><div class="dropdown" id="dd-bolhas-lmapa"></div></div>
         <div class="seletor"><span>Tabela</span><div class="dropdown" id="dd-tabela-lmapa"></div></div>
         <label>Considerar data de
           <select id="lmapa-data">
@@ -523,8 +530,15 @@
             <option value="mat">MAT atual</option>
           </select>
         </label>
-        <label class="caixa-clara"><input type="checkbox" id="lmapa-log"> Escala logarítmica</label>
-        <label class="caixa-clara"><input type="checkbox" id="lmapa-ref" checked> Linha de RCD/UND médio</label>
+        <label class="lmapa-so-barras" hidden>Descontinuação: queda ≥
+          <select id="lmapa-desc">
+            <option value="30">30% vs pico</option>
+            <option value="50" selected>50% vs pico</option>
+            <option value="70">70% vs pico</option>
+          </select>
+        </label>
+        <label class="caixa-clara lmapa-so-bolhas"><input type="checkbox" id="lmapa-log"> Escala logarítmica</label>
+        <label class="caixa-clara lmapa-so-bolhas"><input type="checkbox" id="lmapa-ref" checked> Linha de RCD/UND médio</label>
         <button type="button" class="botao-pequeno" id="btn-zoom-lmapa" hidden title="Volta os eixos para a faixa inteira">↺ Limpar zoom dos eixos</button>
       </div>
 
@@ -541,7 +555,7 @@
         <div class="area-principal">
           <div class="graficos graficos-lmapa">
             <div class="card-grafico">
-              <h3 class="cab-rcd">Mapa de lançamentos — RCD × UND (tamanho = nº de SKUs)</h3>
+              <h3 class="cab-rcd" id="titulo-grafico-lmapa">Mapa de lançamentos — RCD × UND (tamanho = nº de SKUs)</h3>
               <div class="grafico grafico-lmapa" id="grafico-lmapa"></div>
             </div>
             <div class="card-legenda">

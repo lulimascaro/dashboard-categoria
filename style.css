@@ -828,3 +828,4 @@ body.com-el .chave-el { background: var(--amarelo); color: #333; }
 .drill-caminho { font-size: 12px; font-weight: 700; color: var(--cinza-escuro); align-self: center; }
 .drill-caminho:empty { display: none; }
 #nota-tabela-lmapa:empty { display: none; }
+.lmapa-so-barras[hidden], .lmapa-so-bolhas[hidden] { display: none !important; }

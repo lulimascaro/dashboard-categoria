@@ -5874,7 +5874,7 @@ function prepararLmapa() {
   $('lmapa-ini').value = String(Math.max(0, N - 36)); // padrão: últimos 36 meses da base
   $('lmapa-fim').value = String(Math.max(0, N - 1));
   const base = [LANC, ...estado.dims.map((d) => d.key)];
-  montarSuspenso('dd-bolhas-lmapa', M.dims, base, () => { M.zoom = null; limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
+  montarSuspenso('dd-bolhas-lmapa', M.dims, base, () => { M.zoom = null; M.barras = null; limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
   montarSuspenso('dd-tabela-lmapa', M.dimsTabela, base, () => { M.expandidos = new Set(); limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
 }
 function limparFiltrosTabelaLmapa() {
@@ -5897,6 +5897,7 @@ async function atualizarLmapa() {
     ini: Number($('lmapa-ini').value) || 0, fim: Number($('lmapa-fim').value),
     aoCorrigirFim: (f) => { $('lmapa-fim').value = String(f); },
   });
+  M.barras = null; // o mercado das barras é buscado de novo quando preciso
   calcularLmapa();
 }
 
@@ -6004,9 +6005,11 @@ function desenharGraficoLmapa() {
     const g0 = echarts.init(el);
     estado.graficos['grafico-lmapa'] = g0;
     g0.on('click', (p) => { if (p.seriesType === 'scatter' && p.data && p.data.grupo) clicarBolhaLmapa(p.data.grupo); });
-    // slicers: a faixa visível dos eixos filtra o resto da página
-    g0.on('datazoom', () => { clearTimeout(M.tempoZoom); M.tempoZoom = setTimeout(lerZoomLmapa, 200); });
+    // slicers: a faixa visível dos eixos filtra o resto da página (só no gráfico de bolhas)
+    g0.on('datazoom', () => { if (tipoGraficoLmapa() !== 'bolhas') return; clearTimeout(M.tempoZoom); M.tempoZoom = setTimeout(lerZoomLmapa, 200); });
   }
+  mostrarControlesTipoLmapa();
+  if (tipoGraficoLmapa() !== 'bolhas') { desenharBarrasLmapa(); return; }
   const grafico = estado.graficos['grafico-lmapa'];
   const log = $('lmapa-log').checked;
   const grupos = M.grupos.filter((g) => !log || (g.r > 0 && g.u > 0)); // no log, zero não tem onde ficar
@@ -6114,6 +6117,143 @@ $('btn-zoom-lmapa').addEventListener('click', () => {
   limparFiltrosTabelaLmapa();
   aplicarFaixaLmapa();
 });
+
+// ----- Barras empilhadas: RCD MAT por Legenda, segmentado em Lançamentos / Maduros / Em descontinuação -----
+const ESTAGIOS = [
+  { id: 'lanc', nome: 'Lançamentos', cor: '#3BAA4A' },
+  { id: 'mad', nome: 'Maduros', cor: '#6B76A6' },
+  { id: 'desc', nome: 'Em descontinuação', cor: '#D9534F' },
+];
+const tipoGraficoLmapa = () => $('lmapa-tipo').value;
+function mostrarControlesTipoLmapa() {
+  const barras = tipoGraficoLmapa() !== 'bolhas';
+  document.querySelectorAll('.lmapa-so-bolhas').forEach((e) => { e.hidden = barras; });
+  document.querySelectorAll('.lmapa-so-barras').forEach((e) => { e.hidden = !barras; });
+  if (barras) $('btn-zoom-lmapa').hidden = true;
+  $('titulo-grafico-lmapa').textContent = barras
+    ? `RCD MAT atual por ${M_rotuloLegenda()} — Lançamentos, Maduros e Em descontinuação${tipoGraficoLmapa() === 'cem' ? ' (100%)' : ''}`
+    : 'Mapa de lançamentos — RCD × UND (tamanho = nº de SKUs)';
+}
+const M_rotuloLegenda = () => (estado.lmapa.dims.length ? estado.lmapa.dims.map(rotuloDimLanc).join(' › ') : 'Total');
+
+// mercado filtrado inteiro: RCD MAT-0 a MAT-4 por (Legenda, produto/apresentação)
+async function carregarBarrasLmapa() {
+  const M = estado.lmapa;
+  const marca = $('lmapa-nivel').value === 'marca';
+  const un = marca ? 'd_produto' : 'd_apres'; // mesma unidade dos lançamentos (Nível)
+  const leg = M.dims.length ? `concat_ws(' | ', ${M.dims.map((k) => (k === LANC ? un : exprDim(k))).join(', ')})` : `'Total'`;
+  const chave = JSON.stringify([M.dims, marca, clausulaWhere(null)]);
+  if (M.barras && M.barras.chave === chave) return M.barras;
+  const linhas = await consultar(`SELECT ${leg} AS leg, ${un} AS un,
+      ${[0, 1, 2, 3, 4].map((k) => `SUM(COALESCE(rcd_MAT${k}, 0)) AS r${k}`).join(', ')}
+    FROM fato ${clausulaWhere(null)} GROUP BY 1, 2`);
+  M.barras = { chave, linhas };
+  return M.barras;
+}
+
+// estágio de cada produto/apresentação:
+// Lançamentos = os lançamentos desta página (mesmos critérios);
+// Em descontinuação = RCD MAT atual caiu X% ou mais em relação ao seu maior MAT (MAT-4 a MAT-1);
+// Maduros = os demais (demanda que se mantém).
+function estagiosLmapa(linhas) {
+  const M = estado.lmapa;
+  const lancados = new Set((M.dados ? M.dados.itens : []).map((it) => it.unidade));
+  const queda = Number($('lmapa-desc').value) / 100;
+  const porUn = new Map();
+  for (const l of linhas) {
+    const s = porUn.get(l.un) || [0, 0, 0, 0, 0];
+    for (let k = 0; k < 5; k++) s[k] += l['r' + k] || 0;
+    porUn.set(l.un, s);
+  }
+  const estagio = new Map();
+  porUn.forEach((s, un) => {
+    if (lancados.has(un)) { estagio.set(un, 'lanc'); return; }
+    const pico = Math.max(s[1], s[2], s[3], s[4]);
+    estagio.set(un, pico > 0 && s[0] <= pico * (1 - queda) ? 'desc' : 'mad');
+  });
+  return estagio;
+}
+
+async function desenharBarrasLmapa() {
+  const M = estado.lmapa;
+  const grafico = estado.graficos['grafico-lmapa'];
+  const { linhas } = await carregarBarrasLmapa();
+  if (tipoGraficoLmapa() === 'bolhas') return; // trocou enquanto buscava
+  const estagio = estagiosLmapa(linhas);
+  // RCD MAT atual de cada Legenda, por estágio
+  const porLeg = new Map();
+  for (const l of linhas) {
+    const e = estagio.get(l.un);
+    const o = porLeg.get(l.leg) || { g: l.leg, lanc: 0, mad: 0, desc: 0, r0: 0, uns: { lanc: new Set(), mad: new Set(), desc: new Set() } };
+    o[e] += l.r0 || 0;
+    o.r0 += l.r0 || 0;
+    if ((l.r0 || 0) !== 0) o.uns[e].add(l.un);
+    porLeg.set(l.leg, o);
+  }
+  const todos = [...porLeg.values()];
+  const regra = aplicarExibicao(todos, M.exib, 'r0'); // Top N / Outros / 80% (pelo RCD)
+  const cats = regra.manter.sort((a, b) => b.r0 - a.r0);
+  if (regra.outros.length) {
+    const o = { g: 'Outros', lanc: 0, mad: 0, desc: 0, r0: 0, uns: { lanc: new Set(), mad: new Set(), desc: new Set() } };
+    for (const x of regra.outros) { for (const e of ['lanc', 'mad', 'desc']) { o[e] += x[e]; x.uns[e].forEach((u) => o.uns[e].add(u)); } o.r0 += x.r0; }
+    cats.push(o);
+  }
+  const cem = tipoGraficoLmapa() === 'cem';
+  const totalGeral = { lanc: 0, mad: 0, desc: 0 };
+  for (const x of todos) for (const e of ['lanc', 'mad', 'desc']) totalGeral[e] += x[e];
+  const soma = totalGeral.lanc + totalGeral.mad + totalGeral.desc;
+  const frac = (x, e) => (x.r0 > 0 ? x[e] / x.r0 : null);
+  const muitas = cats.length > 18;
+  const series = ESTAGIOS.map((est) => ({
+    name: est.nome, type: 'bar', stack: 'est', barMaxWidth: 60, itemStyle: { color: est.cor },
+    data: cats.map((x) => ({ value: cem ? (frac(x, est.id) || 0) * 100 : x[est.id], bruto: x[est.id], cat: x })),
+    label: {
+      show: true, position: 'inside', fontSize: 9, color: '#FFFFFF',
+      formatter: (p) => {
+        const f = frac(p.data.cat, est.id);
+        if (!f || f < (muitas ? 0.15 : 0.08)) return '';
+        return cem ? percentual(f) : `${abreviar(p.data.bruto)}\n${percentual(f)}`;
+      },
+    },
+  }));
+  // total em cima (marcador invisível)
+  series.push({
+    name: '__total', type: 'line', silent: true, symbol: 'circle', symbolSize: 1, itemStyle: { color: 'rgba(0,0,0,0)' },
+    lineStyle: { opacity: 0 }, tooltip: { show: false },
+    data: cats.map((x) => ({ value: cem ? 100 : x.r0, bruto: x.r0 })),
+    label: { show: true, position: 'top', fontWeight: 'bold', fontSize: 10, color: '#2B2B2B', formatter: (p) => abreviar(p.data.bruto) },
+  });
+  const curto = (s) => (String(s).length > 18 ? String(s).slice(0, 17) + '…' : s);
+  grafico.setOption({
+    animation: false,
+    legend: { show: false, data: ESTAGIOS.map((e) => e.nome) },
+    tooltip: {
+      trigger: 'axis', axisPointer: { type: 'shadow' },
+      formatter: (ps) => {
+        const x = cats[ps[0].dataIndex];
+        return `<b>${escaparHtml(x.g)}</b> — RCD MAT ${inteiro(x.r0)}<br>` + ESTAGIOS.map((e) =>
+          `<span style="color:${e.cor}">●</span> ${e.nome}: <b>${inteiro(x[e.id])}</b> (${percentual(frac(x, e.id))}) · ${inteiro(x.uns[e.id].size)} ${$('lmapa-nivel').value === 'marca' ? 'marcas' : 'apresentações'}`).join('<br>');
+      },
+    },
+    grid: { left: 70, right: 24, top: 30, bottom: muitas ? 130 : 100 },
+    xAxis: { type: 'category', data: cats.map((x) => x.g), axisLabel: { rotate: cats.length > 6 ? 40 : 0, interval: 0, fontSize: 10, formatter: curto } },
+    yAxis: cem ? { type: 'value', max: 100, axisLabel: { formatter: (v) => v + '%' } }
+      : { type: 'value', name: 'RCD MAT atual', axisLabel: { formatter: abreviar }, max: (v) => v.max * 1.12 },
+    dataZoom: muitas ? [{ type: 'slider', xAxisIndex: 0, bottom: 8, height: 16, start: 0, end: Math.min(100, (18 / cats.length) * 100) }] : [],
+    series,
+  }, true);
+  grafico.resize();
+  $('legenda-lmapa').innerHTML = ESTAGIOS.map((e) => `<div class="leg-item estatica"><span class="leg-cor" style="background:${e.cor}"></span>
+      <span class="leg-nome">${e.nome} <small>${percentual(divisao(totalGeral[e.id], soma))}</small></span></div>`).join('');
+  const nomes = { lanc: 'Lançamentos', mad: 'Maduros', desc: 'Em descontinuação' };
+  const pctQueda = $('lmapa-desc').value;
+  $('nota-lmapa').textContent = [
+    `RCD MAT atual do mercado filtrado: ${Object.keys(nomes).map((e) => `${nomes[e]} ${abreviar(totalGeral[e])} (${percentual(divisao(totalGeral[e], soma))})`).join(' · ')}.`,
+    `Lançamentos = os lançados no período escolhido ("Lançados desde", mesmo critério da página).`,
+    `Em descontinuação = RCD MAT atual ${pctQueda}% ou mais abaixo do seu maior MAT entre MAT-4 e MAT-1. Maduros = os demais.`,
+    regra.escondidos ? `${inteiro(regra.escondidos)} itens fora do Top N não aparecem.` : '',
+  ].filter(Boolean).join(' ');
+}
 
 function desenharLegendaLmapa(grupos) {
   const M = estado.lmapa;
@@ -6318,6 +6458,7 @@ function lerExibicaoLmapa() {
 $('lmapa-valores').addEventListener('change', () => { estado.lmapa.zoom = null; estado.lmapa.faixa = null; calcularLmapa(); });
 $('lmapa-log').addEventListener('change', () => { estado.lmapa.zoom = null; estado.lmapa.faixa = null; limparFiltrosTabelaLmapa(); aplicarFaixaLmapa(); });
 $('lmapa-ref').addEventListener('change', desenharGraficoLmapa);
+['lmapa-tipo', 'lmapa-desc'].forEach((id) => $(id).addEventListener('change', desenharGraficoLmapa));
 $('lmapa-topn').addEventListener('input', lerExibicaoLmapa);
 ['lmapa-outros', 'lmapa-80'].forEach((id) => $(id).addEventListener('change', lerExibicaoLmapa));
 

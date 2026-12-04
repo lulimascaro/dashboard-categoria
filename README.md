@@ -30,7 +30,10 @@ gráfico de bolhas: cada bolha é um grupo escolhido em "Bolhas por" (Corporaç�
 o **RCD** no eixo Y, as **unidades** no eixo X e o **tamanho = nº de SKUs lançados**. Os valores podem ser
 os 12, 24 ou 36 primeiros meses desde o lançamento ou o MAT atual. As barras dos eixos (slicers) aproximam o gráfico: só as
 bolhas dentro da faixa entram nos cards e na tabela. A tabela funciona como nas outras páginas (níveis,
-+/−, seleção e drill-down com "⬆ Voltar").
++/−, seleção e drill-down com "⬆ Voltar"). O seletor "Gráfico" troca as bolhas por **barras empilhadas** ou **100%
+empilhadas**: RCD MAT atual por "Legenda", segmentado em **Lançamentos** (os lançamentos da página),
+**Em descontinuação** (RCD MAT atual 30/50/70% ou mais abaixo do maior MAT entre MAT-4 e MAT-1) e **Maduros**
+(os demais).
 
 ## Pareto
 
