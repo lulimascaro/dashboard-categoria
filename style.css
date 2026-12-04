@@ -829,3 +829,5 @@ body.com-el .chave-el { background: var(--amarelo); color: #333; }
 .drill-caminho:empty { display: none; }
 #nota-tabela-lmapa:empty { display: none; }
 .lmapa-so-barras[hidden], .lmapa-so-bolhas[hidden] { display: none !important; }
+.leg-linha-marcador { width: 22px; height: 0; border-top: 1.5px solid rgba(31,42,68,0.7); position: relative; flex-shrink: 0; }
+.leg-linha-marcador::after { content: ''; position: absolute; left: 7px; top: -4.5px; width: 7px; height: 7px; border-radius: 50%; background: rgba(31,42,68,0.7); }

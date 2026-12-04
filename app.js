@@ -6151,6 +6151,17 @@ async function carregarBarrasLmapa() {
   return M.barras;
 }
 
+// eixo da direita (nº de SKUs lançados): de 0 ao máximo ocupa só a faixa de ~72% a 95% da altura
+function faixaEixoSkus(comLinha, cats) {
+  const max = Math.max(1, ...cats.map((x) => x.nLanc || 0));
+  const span = max / 0.23;
+  return {
+    type: 'value', show: comLinha, position: 'right', min: -0.72 * span, max: 0.28 * span, interval: span / 10,
+    name: 'SKUs lançados', nameTextStyle: { color: '#9AA0AA', fontSize: 10 }, splitLine: { show: false },
+    axisLine: { show: false }, axisTick: { show: false }, axisLabel: { show: false },
+  };
+}
+
 // estágio de cada produto/apresentação:
 // Lançamentos = os lançamentos desta página (mesmos critérios);
 // Em descontinuação = RCD MAT atual caiu X% ou mais em relação ao seu maior MAT (MAT-4 a MAT-1);
@@ -6216,6 +6227,35 @@ async function desenharBarrasLmapa() {
       },
     },
   }));
+  // nº de lançamentos (SKUs) de cada Legenda: linha com marcadores no eixo da direita (como na aba Preço)
+  const comLinha = $('lmapa-linha-skus').checked;
+  if (comLinha) {
+    const skusPorLeg = new Map();
+    for (const it of (M.dados ? M.dados.itens : [])) {
+      const k = M.dims.length ? M.dims.map((d) => valorLanc(it, d)).join(' | ') : 'Total';
+      if (!skusPorLeg.has(k)) skusPorLeg.set(k, new Set());
+      skusPorLeg.get(k).add(it.sku);
+    }
+    const nSkus = (x) => {
+      if (x.g !== 'Outros' || !regra.outros.length) return (skusPorLeg.get(x.g) || new Set()).size;
+      const todosOutros = new Set();
+      for (const o of regra.outros) (skusPorLeg.get(o.g) || []).forEach((sk) => todosOutros.add(sk));
+      return todosOutros.size;
+    };
+    for (const x of cats) x.nLanc = nSkus(x);
+    const COR_LINHA = 'rgba(31,42,68,0.7)';
+    series.push({
+      name: 'Nº de lançamentos (SKUs)', type: 'line', yAxisIndex: 1, z: 5, symbol: 'circle', symbolSize: 7,
+      lineStyle: { width: 1.5, color: COR_LINHA }, itemStyle: { color: COR_LINHA },
+      data: cats.map((x) => x.nLanc),
+      label: {
+        show: true, position: 'top', distance: 8, fontSize: 9, fontWeight: 'bold', color: '#1F2A44',
+        backgroundColor: 'rgba(255,255,255,0.75)', borderColor: '#C9CED8', borderWidth: 1, borderRadius: 3, padding: [2, 4],
+        formatter: (p) => `${p.value} SKU${p.value === 1 ? '' : 's'}`,
+      },
+      labelLayout: { moveOverlap: 'shiftY' },
+    });
+  }
   // total em cima (marcador invisível)
   series.push({
     name: '__total', type: 'line', silent: true, symbol: 'circle', symbolSize: 1, itemStyle: { color: 'rgba(0,0,0,0)' },
@@ -6231,20 +6271,26 @@ async function desenharBarrasLmapa() {
       trigger: 'axis', axisPointer: { type: 'shadow' },
       formatter: (ps) => {
         const x = cats[ps[0].dataIndex];
-        return `<b>${escaparHtml(x.g)}</b> — RCD MAT ${inteiro(x.r0)}<br>` + ESTAGIOS.map((e) =>
+        return `<b>${escaparHtml(x.g)}</b> — RCD MAT ${inteiro(x.r0)}<br>`
+          + (comLinha ? `Nº de lançamentos (SKUs): <b>${inteiro(x.nLanc)}</b><br>` : '') + ESTAGIOS.map((e) =>
           `<span style="color:${e.cor}">●</span> ${e.nome}: <b>${inteiro(x[e.id])}</b> (${percentual(frac(x, e.id))}) · ${inteiro(x.uns[e.id].size)} ${$('lmapa-nivel').value === 'marca' ? 'marcas' : 'apresentações'}`).join('<br>');
       },
     },
-    grid: { left: 70, right: 24, top: 30, bottom: muitas ? 130 : 100 },
+    grid: { left: 70, right: comLinha ? 60 : 24, top: 30, bottom: muitas ? 130 : 100 },
     xAxis: { type: 'category', data: cats.map((x) => x.g), axisLabel: { rotate: cats.length > 6 ? 40 : 0, interval: 0, fontSize: 10, formatter: curto } },
-    yAxis: cem ? { type: 'value', max: 100, axisLabel: { formatter: (v) => v + '%' } }
-      : { type: 'value', name: 'RCD MAT atual', axisLabel: { formatter: abreviar }, max: (v) => v.max * 1.12 },
+    // com a linha de SKUs, as barras ocupam ~70% de baixo e a linha fica numa faixa no topo (sem cobrir rótulos)
+    yAxis: [
+      cem ? { type: 'value', max: comLinha ? 140 : 100, interval: 20, axisLabel: { formatter: (v) => (v > 100 ? '' : v + '%') } }
+        : { type: 'value', name: 'RCD MAT atual', axisLabel: { formatter: abreviar }, max: (v) => v.max * (comLinha ? 1.45 : 1.12) },
+      faixaEixoSkus(comLinha, cats),
+    ],
     dataZoom: muitas ? [{ type: 'slider', xAxisIndex: 0, bottom: 8, height: 16, start: 0, end: Math.min(100, (18 / cats.length) * 100) }] : [],
     series,
   }, true);
   grafico.resize();
   $('legenda-lmapa').innerHTML = ESTAGIOS.map((e) => `<div class="leg-item estatica"><span class="leg-cor" style="background:${e.cor}"></span>
-      <span class="leg-nome">${e.nome} <small>${percentual(divisao(totalGeral[e.id], soma))}</small></span></div>`).join('');
+      <span class="leg-nome">${e.nome} <small>${percentual(divisao(totalGeral[e.id], soma))}</small></span></div>`).join('')
+    + (comLinha ? '<div class="leg-item estatica"><span class="leg-linha-marcador"></span><span class="leg-nome">Nº de lançamentos (SKUs)</span></div>' : '');
   const nomes = { lanc: 'Lançamentos', mad: 'Maduros', desc: 'Em descontinuação' };
   const pctQueda = $('lmapa-desc').value;
   $('nota-lmapa').textContent = [
@@ -6458,7 +6504,7 @@ function lerExibicaoLmapa() {
 $('lmapa-valores').addEventListener('change', () => { estado.lmapa.zoom = null; estado.lmapa.faixa = null; calcularLmapa(); });
 $('lmapa-log').addEventListener('change', () => { estado.lmapa.zoom = null; estado.lmapa.faixa = null; limparFiltrosTabelaLmapa(); aplicarFaixaLmapa(); });
 $('lmapa-ref').addEventListener('change', desenharGraficoLmapa);
-['lmapa-tipo', 'lmapa-desc'].forEach((id) => $(id).addEventListener('change', desenharGraficoLmapa));
+['lmapa-tipo', 'lmapa-desc', 'lmapa-linha-skus'].forEach((id) => $(id).addEventListener('change', desenharGraficoLmapa));
 $('lmapa-topn').addEventListener('input', lerExibicaoLmapa);
 ['lmapa-outros', 'lmapa-80'].forEach((id) => $(id).addEventListener('change', lerExibicaoLmapa));
 

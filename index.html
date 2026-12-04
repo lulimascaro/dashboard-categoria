@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard de Mercado Farmacêutico</title>
   <!-- Ao publicar uma nova versão, atualize o número "?v=" nas duas linhas abaixo -->
-  <link rel="stylesheet" href="style.css?v=20261204-1">
+  <link rel="stylesheet" href="style.css?v=20261204-2">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/echarts/5.5.0/echarts.min.js"></script>
-  <script type="module" src="app.js?v=20261204-1"></script>
-  <script type="module" src="el.js?v=20261204-1"></script>
-  <script type="module" src="compilado.js?v=20261204-1"></script>
+  <script type="module" src="app.js?v=20261204-2"></script>
+  <script type="module" src="el.js?v=20261204-2"></script>
+  <script type="module" src="compilado.js?v=20261204-2"></script>
 </head>
 <body>
 
@@ -530,6 +530,7 @@
             <option value="mat">MAT atual</option>
           </select>
         </label>
+        <label class="caixa-clara lmapa-so-barras" hidden><input type="checkbox" id="lmapa-linha-skus"> Mostrar nº de lançamentos (SKUs)</label>
         <label class="lmapa-so-barras" hidden>Descontinuação: queda ≥
           <select id="lmapa-desc">
             <option value="30">30% vs pico</option>
