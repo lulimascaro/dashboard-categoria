@@ -23,6 +23,11 @@ O único arquivo de dados aqui é `exemplo.csv`, com 200 linhas **fictícias**
    Laboratorio (se o Produto já terminar com "(SGL)", a sigla não é repetida).
 4. Na aba **Gráfico e Tabela**, escolha a dimensão do gráfico, da tabela e o período (MAT ou YTD).
 
+**Regra de lançamento (padrão):** é lançamento o SKU sem demanda (unidades) nos 12 primeiros meses da
+base, com demanda em algum mês a partir do 13º e que ainda tem demanda no último mês com dados (não foi
+descontinuado). No nível Produto/Marca a regra vale para a marca inteira. As opções "Cadastro" e
+"Primeiro mês com venda" continuam disponíveis em "Considerar data de".
+
 ## Lançamentos Mapa
 
 A página **Lançamentos Mapa** usa os mesmos critérios de lançamento da "Lançamentos Mercado" e mostra um

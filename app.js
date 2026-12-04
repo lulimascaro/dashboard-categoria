@@ -909,21 +909,23 @@ async function atualizarGraficosEstagios() {
   const per = periodosGrafico();
   const N = estado.meses.length;
   if (!N) { ultimoGrafico = null; $('nota-grafico').textContent = 'A base não tem colunas mensais: não dá para identificar lançamentos.'; return; }
-  const venda = $('lmapa-data').value === 'venda';
+  const modo = $('lmapa-data').value;
   const un = $('lmapa-nivel').value === 'marca' ? 'd_produto' : 'd_apres';
   const ini = Number($('lmapa-ini').value) || 0;
   let fim = Number($('lmapa-fim').value);
   if (!Number.isFinite(fim)) fim = N - 1;
   const queda = Number($('lmapa-desc').value) / 100;
-  const { lancSku, mesEL } = exprMesLancSku(venda);
+  const crit = exprMesLancSku(modo);
+  const { lancSku, mesEL } = crit;
   const somas = per.colunas.map((c, i) => `SUM(${colExpr('rcd', c)}) r_${i}, SUM(${colExpr('und', c)}) u_${i}`).join(', ');
   const pico = 'greatest(m1, m2, m3, m4)';
   const linhas = await consultar(`WITH b AS (
-      SELECT *, CASE WHEN is_el THEN ${mesEL} ELSE ${lancSku} END AS l_sku, ${un} AS unidade FROM fato ${whereAnalise()}
+      SELECT *, CASE WHEN is_el THEN ${mesEL} ELSE ${lancSku} END AS l_sku, ${un} AS unidade, ${crit.colunas} FROM fato ${whereAnalise()}
     ), u AS (
-      SELECT unidade, min(l_sku) AS l, ${[0, 1, 2, 3, 4].map((k) => `SUM(COALESCE(rcd_MAT${k}, 0)) AS m${k}`).join(', ')} FROM b GROUP BY 1
+      SELECT unidade, min(l_sku) AS l, ${crit.cond('')} AS e_lanc,
+        ${[0, 1, 2, 3, 4].map((k) => `SUM(COALESCE(rcd_MAT${k}, 0)) AS m${k}`).join(', ')} FROM b GROUP BY 1
     ), c AS (
-      SELECT unidade, CASE WHEN l BETWEEN ${ini} AND ${fim} THEN 'lanc'
+      SELECT unidade, CASE WHEN e_lanc AND l BETWEEN ${ini} AND ${fim} THEN 'lanc'
         WHEN ${pico} > 0 AND m0 <= ${pico} * ${1 - queda} THEN 'desc' ELSE 'mad' END AS est FROM u
     )
     SELECT c.est, COUNT(DISTINCT b.unidade) AS n, ${somas} FROM b JOIN c USING (unidade) GROUP BY 1`);
@@ -945,7 +947,7 @@ function desenharGraficos() {
     desenharLegenda(grupos);
     const nivel = $('lmapa-nivel').value === 'marca' ? 'marcas' : 'apresentações';
     $('nota-grafico').textContent = `Lançamentos = lançados de ${estado.meses[Number($('lmapa-ini').value) || 0]} a ${estado.meses[Number($('lmapa-fim').value)] || '-'}`
-      + ` (${$('lmapa-data').value === 'venda' ? '1º mês com venda' : 'data de cadastro'}); Em descontinuação = RCD MAT atual ${$('lmapa-desc').value}% ou mais abaixo do maior MAT entre MAT-4 e MAT-1; Maduros = os demais.`
+      + ` (${descricaoCriterioLanc($('lmapa-data').value)}); Em descontinuação = RCD MAT atual ${$('lmapa-desc').value}% ou mais abaixo do maior MAT entre MAT-4 e MAT-1; Maduros = os demais.`
       + ` Classificação por ${nivel}, com as escolhas da página Lançamentos Mapa (o seletor "Gráfico" desta página não é usado neste tipo).`
       + ` ${ESTAGIOS.map((e) => `${e.nome}: ${inteiro((porEst[e.id] || {}).n || 0)} ${nivel}`).join(' · ')}.`;
     return;
@@ -4329,7 +4331,7 @@ function prepararLanc() {
   $('lanc-ini').innerHTML = opcoes;
   $('lanc-fim').innerHTML = opcoes;
   const N = estado.meses.length;
-  $('lanc-ini').value = String(Math.max(0, N - 36)); // padrão: últimos 36 meses da base
+  $('lanc-ini').value = String(N > 12 ? 12 : 0); // padrão: a partir do 13º mês da base (regra de lançamento)
   $('lanc-fim').value = String(Math.max(0, N - 1));
   renderizarSeletoresLanc();
 }
@@ -4349,25 +4351,41 @@ function renderizarSeletoresLanc() {
 
 // Busca na base os SKUs lançados no período (com os valores de todos os meses).
 // Usada pelas páginas Lançamentos Mercado e Lançamentos Mapa.
-// mês de lançamento de cada SKU (índice na base): cadastro ou primeiro mês com unidades > 0
-// (vendendo já no 1º mês da base = lançado antes da base: −1, fica fora de qualquer período).
-// As ELs são lançadas no 1º mês do MAT atual.
-function exprMesLancSku(venda) {
+// Critério de lançamento ("Considerar data de"):
+//  'regra' (padrão) = sem demanda (unidades) nos 12 primeiros meses da base, com demanda em algum mês a partir
+//                     do 13º e ainda com demanda hoje (último mês com dados): não foi descontinuado;
+//  'venda' = primeiro mês com unidades > 0 (vendendo já no 1º mês da base = lançado antes: fica de fora);
+//  'cad'   = data de cadastro (Lancamento Apresentacao).
+// No nível Produto/Marca a regra vale para a marca inteira (somando as apresentações).
+// As ELs são sempre lançamentos, no 1º mês do MAT atual.
+function exprMesLancSku(modo) {
   const N = estado.meses.length;
   const janela = indicesJanela('MAT', 0);
   const mesEL = janela.length ? janela[0] : Math.max(0, N - 12);
-  const lancSku = venda
-    ? `COALESCE(${estado.meses.map((_, i) => `CASE WHEN und_m${i} > 0 THEN ${i || -1} END`).join(', ')})`
-    : `lanc_cad - ${estado.mesesObj[0].indice}`;
-  return { lancSku, mesEL };
+  const primeiraVenda = (inicio) => `COALESCE(${estado.meses.map((_, i) => `CASE WHEN und_m${i} > 0 THEN ${i === 0 && inicio ? -1 : i} END`).join(', ')})`;
+  const lancSku = modo === 'cad' ? `lanc_cad - ${estado.mesesObj[0].indice}` : primeiraVenda(modo === 'venda');
+  // colunas auxiliares da regra: unidades nos 12 primeiros meses e no último mês com dados
+  const ult = ((estado.janelaPreco && estado.janelaPreco.indices) || []).slice(-1)[0] ?? N - 1;
+  const ini12 = Array.from({ length: Math.min(12, N) }, (_, i) => `COALESCE(und_m${i}, 0)`).join(' + ') || '0';
+  const colunas = `(${ini12}) AS u_ini12, COALESCE(und_m${ult}, 0) AS u_ult`;
+  const regra = modo === 'regra';
+  return {
+    lancSku, mesEL, colunas, regra, ultimoMes: estado.meses[ult],
+    // condição da regra, por unidade (produto ou apresentação): agregada (GROUP BY) ou janela (OVER)
+    cond: (soma) => (regra ? `(bool_or(is_el) ${soma} OR (SUM(u_ini12) ${soma} = 0 AND SUM(u_ult) ${soma} > 0))` : 'TRUE'),
+  };
 }
+const descricaoCriterioLanc = (modo) => (modo === 'regra'
+  ? 'sem demanda nos 12 primeiros meses da base, com demanda a partir do 13º e ainda com demanda no último mês'
+  : modo === 'venda' ? '1º mês com venda' : 'data de cadastro');
 
-async function buscarLancamentos({ venda, marca, ini, fim, aoCorrigirFim }) {
+async function buscarLancamentos({ modo, marca, ini, fim, aoCorrigirFim }) {
   const N = estado.meses.length;
   const NT = N + (elLigado() ? 12 : 0); // com as ELs ligadas, a linha do tempo inclui os 12 meses do MAT+1
   if (!Number.isFinite(fim)) fim = N - 1;
   if (ini > fim) { fim = ini; if (aoCorrigirFim) aoCorrigirFim(fim); }
-  const { lancSku, mesEL } = exprMesLancSku(venda);
+  const crit = exprMesLancSku(modo);
+  const { lancSku, mesEL } = crit;
   const unidade = marca ? 'd_produto' : 'd_apres';
   const dims = estado.dims.map((d) => `d_${d.key} AS "k_${d.key}"`);
   const valores = [];
@@ -4380,11 +4398,11 @@ async function buscarLancamentos({ venda, marca, ini, fim, aoCorrigirFim }) {
   const where = clausulaWhere(null);
   const [linhas, [merc]] = await Promise.all([
     consultar(`WITH b AS (
-        SELECT *, CASE WHEN is_el THEN ${mesEL} ELSE ${lancSku} END AS l_sku, ${unidade} AS unidade FROM fato ${where}
-      ), u AS (SELECT *, min(l_sku) OVER (PARTITION BY unidade) AS l_lanc FROM b)
+        SELECT *, CASE WHEN is_el THEN ${mesEL} ELSE ${lancSku} END AS l_sku, ${unidade} AS unidade, ${crit.colunas} FROM fato ${where}
+      ), u AS (SELECT *, min(l_sku) OVER w AS l_lanc, ${crit.cond('OVER w')} AS e_lanc FROM b WINDOW w AS (PARTITION BY unidade))
       SELECT unidade, l_lanc, is_el, sku, COALESCE(rcd_MAT0, 0) AS mat0, COALESCE(und_MAT0, 0) AS umat0,
         ${dims.join(', ')}, ${valores.join(', ')}
-      FROM u WHERE l_lanc BETWEEN ${ini} AND ${fim}`),
+      FROM u WHERE l_lanc BETWEEN ${ini} AND ${fim} AND e_lanc`),
     consultar(`SELECT SUM(rcd_MAT0) AS rmat, ${mercado.join(', ')} FROM fato ${where}`),
   ]);
   const chaves = estado.dims.map((d) => d.key);
@@ -4414,7 +4432,7 @@ async function atualizarLanc() {
     return;
   }
   L.dados = await buscarLancamentos({
-    venda: $('lanc-data').value === 'venda', marca: $('lanc-nivel').value === 'marca',
+    modo: $('lanc-data').value, marca: $('lanc-nivel').value === 'marca',
     ini: Number($('lanc-ini').value) || 0, fim: Number($('lanc-fim').value),
     aoCorrigirFim: (f) => { $('lanc-fim').value = String(f); },
   });
@@ -5923,7 +5941,7 @@ function prepararLmapa() {
   $('lmapa-ini').innerHTML = opcoes;
   $('lmapa-fim').innerHTML = opcoes;
   const N = estado.meses.length;
-  $('lmapa-ini').value = String(Math.max(0, N - 36)); // padrão: últimos 36 meses da base
+  $('lmapa-ini').value = String(N > 12 ? 12 : 0); // padrão: a partir do 13º mês da base (regra de lançamento)
   $('lmapa-fim').value = String(Math.max(0, N - 1));
   const base = [LANC, ...estado.dims.map((d) => d.key)];
   montarSuspenso('dd-bolhas-lmapa', M.dims, base, () => { M.zoom = null; M.barras = null; limparFiltrosTabelaLmapa(); calcularLmapa(); }, rotuloDimLanc);
@@ -5945,7 +5963,7 @@ async function atualizarLmapa() {
     return;
   }
   M.dados = await buscarLancamentos({
-    venda: $('lmapa-data').value === 'venda', marca: $('lmapa-nivel').value === 'marca',
+    modo: $('lmapa-data').value, marca: $('lmapa-nivel').value === 'marca',
     ini: Number($('lmapa-ini').value) || 0, fim: Number($('lmapa-fim').value),
     aoCorrigirFim: (f) => { $('lmapa-fim').value = String(f); },
   });
